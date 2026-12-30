@@ -126,10 +126,10 @@ fn fits() -> bool {
 }
 
 fn bench() {
-    let (net, rgb) = (net::Net::new(), vec![0.1; net::SIZE * net::SIZE * 3]);
+    let (mut net, rgb) = (net::Net::new(), vec![0.1; net::SIZE * net::SIZE * 3]);
     net.run(&rgb);
     let t = Instant::now();
-    for _ in 0..200 { std::hint::black_box(net.run(&rgb)); }
+    for _ in 0..200 { std::hint::black_box(net.run(&rgb).0[0]); }
     println!("{:.2} ms per detection, RAM {:.1} MB", t.elapsed().as_secs_f32() * 5.0, ram_mb());
 }
 

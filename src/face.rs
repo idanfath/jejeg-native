@@ -42,7 +42,7 @@ impl Detector {
     fn look(&mut self, f: &Frame, c: Crop) -> Option<Face> {
         sample(f, c, &mut self.input);
         let (scores, raw) = self.net.run(&self.input);
-        decode(&scores, &raw).map(|mut g| {
+        decode(scores, raw).map(|mut g| {
             let s = c.side;
             g.x = c.x + g.x * s; g.y = c.y + g.y * s; g.w *= s; g.h *= s;
             for p in &mut g.k { *p = [c.x + p[0] * s, c.y + p[1] * s]; }

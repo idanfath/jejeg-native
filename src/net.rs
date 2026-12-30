@@ -7,10 +7,15 @@ const BLOCKS: [(usize, usize); 16] = [
 ];
 const SPLIT: usize = 11;
 
-struct Layer { w: Vec<f32>, b: Vec<f32> }
-struct Block { dw: Layer, pw: Layer, out: usize, stride: usize }
-pub struct Net { stem: Layer, blocks: Vec<Block>, heads: [Layer; 4] }
+const PANEL: usize = 16;
+const PIXELS: usize = 4;
 
+struct Dense { w: Vec<[f32; PANEL]>, b: Vec<[f32; PANEL]>, n: usize, out: usize }
+struct Depthwise { w: Vec<f32>, b: Vec<f32> }
+struct Block { dw: Depthwise, pw: Dense, stride: usize }
+pub struct Net { stem: Dense, blocks: Vec<Block>, heads: [Dense; 4], x: Map, y: Map, tmp: Map, mid: Map, out: (Vec<f32>, Vec<f32>) }
+
+#[derive(Default)]
 struct Map { side: usize, ch: usize, d: Vec<f32> }
 
 fn f16(h: u16) -> f32 {
@@ -26,85 +31,101 @@ impl Reader {
         self.at += n;
         v
     }
-    fn conv(&mut self, k: usize, i: usize, o: usize) -> Layer {
-        let (src, n) = (self.take(o * k * k * i), k * k * i);
-        let mut w = vec![0.0; src.len()];
-        for a in 0..o { for c in 0..n { w[c * o + a] = src[a * n + c]; } }
-        Layer { w, b: self.take(o) }
+    fn dense(&mut self, n: usize, out: usize) -> Dense {
+        let (w, b) = (self.take(out * n), self.take(out));
+        let panels = out.div_ceil(PANEL);
+        let mut d = Dense { w: vec![[0.0; PANEL]; panels * n], b: vec![[0.0; PANEL]; panels], n, out };
+        for o in 0..out {
+            d.b[o / PANEL][o % PANEL] = b[o];
+            for i in 0..n { d.w[o / PANEL * n + i][o % PANEL] = w[o * n + i]; }
+        }
+        d
     }
 }
 
-#[inline(always)]
-fn axpy(out: &mut [f32], x: f32, w: &[f32]) {
-    for (o, w) in out.iter_mut().zip(w) { *o = x.mul_add(*w, *o); }
-}
-
-fn pointwise(x: &Map, l: &Layer) -> Map {
-    let o = l.b.len();
-    let mut d = Vec::with_capacity(x.side * x.side * o);
-    for px in x.d.chunks_exact(x.ch) {
-        let at = d.len();
-        d.extend_from_slice(&l.b);
-        for (v, w) in px.iter().zip(l.w.chunks_exact(o)) { axpy(&mut d[at..], *v, w); }
+impl Dense {
+    fn run(&self, x: &[f32], d: &mut Vec<f32>) {
+        let (n, out) = (self.n, self.out);
+        d.resize(x.len() / n * out, 0.0);
+        for (x, d) in x.chunks_exact(n * PIXELS).zip(d.chunks_exact_mut(out * PIXELS)) {
+            let (x0, r) = x.split_at(n);
+            let (x1, r) = r.split_at(n);
+            let (x2, x3) = r.split_at(n);
+            for (p, (w, b)) in self.w.chunks_exact(n).zip(&self.b).enumerate() {
+                let mut a = [*b; PIXELS];
+                for ((((w, x0), x1), x2), x3) in w.iter().zip(x0).zip(x1).zip(x2).zip(x3) {
+                    for (a, x) in a.iter_mut().zip([x0, x1, x2, x3]) {
+                        for i in 0..PANEL { a[i] = x.mul_add(w[i], a[i]); }
+                    }
+                }
+                let (at, len) = (p * PANEL, PANEL.min(out - p * PANEL));
+                for (a, d) in a.iter().zip(d.chunks_exact_mut(out)) { d[at..at + len].copy_from_slice(&a[..len]); }
+            }
+        }
     }
-    Map { side: x.side, ch: o, d }
 }
 
 fn pad(side: usize, k: usize, s: usize) -> usize { ((side.div_ceil(s) - 1) * s + k).saturating_sub(side) / 2 }
 
-fn depthwise(x: &Map, l: &Layer, s: usize) -> Map {
+fn depthwise(x: &Map, l: &Depthwise, s: usize, out: &mut Map) {
     let (n, ch, p) = (x.side.div_ceil(s), x.ch, pad(x.side, 3, s));
-    let mut d = Vec::with_capacity(n * n * ch);
-    for y in 0..n { for xx in 0..n {
-        let at = d.len();
-        d.extend_from_slice(&l.b);
-        let out = &mut d[at..];
-        for ky in 0..3 { for kx in 0..3 {
-            let (sy, sx) = ((y * s + ky).wrapping_sub(p), (xx * s + kx).wrapping_sub(p));
-            if sy >= x.side || sx >= x.side { continue; }
-            let src = &x.d[(sy * x.side + sx) * ch..][..ch];
-            let w = &l.w[(ky * 3 + kx) * ch..][..ch];
-            for i in 0..ch { out[i] = src[i].mul_add(w[i], out[i]); }
-        } }
-    } }
-    Map { side: n, ch, d }
+    let zero = [0.0; 96];
+    (out.side, out.ch) = (n, ch);
+    out.d.resize(n * n * ch, 0.0);
+    let w: [&[f32]; 9] = std::array::from_fn(|k| &l.w[k * ch..][..ch]);
+    let b = &l.b[..ch];
+    for (j, out) in out.d.chunks_exact_mut(ch).enumerate() {
+        let v: [&[f32]; 9] = std::array::from_fn(|k| {
+            let (sy, sx) = ((j / n * s + k / 3).wrapping_sub(p), (j % n * s + k % 3).wrapping_sub(p));
+            if sy < x.side && sx < x.side { &x.d[(sy * x.side + sx) * ch..][..ch] } else { &zero[..ch] }
+        });
+        for i in 0..ch {
+            let mut a = b[i];
+            for k in 0..9 { a = v[k][i].mul_add(w[k][i], a); }
+            out[i] = a;
+        }
+    }
 }
 
 impl Net {
     pub fn new() -> Net {
         let mut r = Reader { at: 0 };
-        let stem = r.conv(5, 3, 24);
+        let stem = r.dense(75, 24);
         let mut ch = 24;
         let blocks = BLOCKS.iter().map(|&(out, stride)| {
-            let dw = Layer { w: r.take(9 * ch), b: r.take(ch) };
-            let pw = r.conv(1, ch, out);
+            let dw = Depthwise { w: r.take(9 * ch), b: r.take(ch) };
+            let pw = r.dense(ch, out);
             ch = out;
-            Block { dw, pw, out, stride }
+            Block { dw, pw, stride }
         }).collect();
-        let heads = [r.conv(1, 88, 2), r.conv(1, 96, 6), r.conv(1, 88, 32), r.conv(1, 96, 96)];
+        let heads = [r.dense(88, 2), r.dense(96, 6), r.dense(88, 32), r.dense(96, 96)];
         assert_eq!(r.at * 2, WEIGHTS.len());
-        Net { stem, blocks, heads }
+        Net { stem, blocks, heads, x: Map::default(), y: Map::default(), tmp: Map::default(), mid: Map::default(), out: Default::default() }
     }
 
-    pub fn run(&self, rgb: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    pub fn run(&mut self, rgb: &[f32]) -> (&[f32], &[f32]) {
         assert_eq!(rgb.len(), SIZE * SIZE * 3);
+        let Net { stem, blocks, heads, x, y, tmp, mid, out } = self;
         let (n, p) = (SIZE / 2, pad(SIZE, 5, 2));
-        let mut d = Vec::with_capacity(n * n * 24);
-        for y in 0..n { for x in 0..n {
-            let at = d.len();
-            d.extend_from_slice(&self.stem.b);
-            for ky in 0..5 { for kx in 0..5 {
-                let (sy, sx) = ((y * 2 + ky).wrapping_sub(p), (x * 2 + kx).wrapping_sub(p));
-                if sy >= SIZE || sx >= SIZE { continue; }
-                for c in 0..3 { axpy(&mut d[at..], rgb[(sy * SIZE + sx) * 3 + c], &self.stem.w[((ky * 5 + kx) * 3 + c) * 24..][..24]); }
-            } }
-        } }
-        for v in &mut d { *v = v.max(0.0); }
-        let mut x = Map { side: n, ch: 24, d };
-        let mut mid = None;
-        for (i, b) in self.blocks.iter().enumerate() {
-            let mut y = pointwise(&depthwise(&x, &b.dw, b.stride), &b.pw);
-            for (j, out) in y.d.chunks_exact_mut(b.out).enumerate() {
+        (x.side, x.ch) = (n, 24);
+        x.d.resize(n * n * 24, 0.0);
+        let mut patch = vec![0.0; n * 75];
+        for row in 0..n {
+            for (i, v) in patch.chunks_exact_mut(15).enumerate() {
+                let (sy, sx) = ((row * 2 + i % 5).wrapping_sub(p), (i / 5 * 2) as isize - p as isize);
+                for (kx, v) in v.chunks_exact_mut(3).enumerate() {
+                    let sx = sx + kx as isize;
+                    if sy < SIZE && (0..SIZE as isize).contains(&sx) { v.copy_from_slice(&rgb[(sy * SIZE + sx as usize) * 3..][..3]); } else { v.fill(0.0); }
+                }
+            }
+            stem.run(&patch, &mut tmp.d);
+            for (o, v) in x.d[row * n * 24..].iter_mut().zip(&tmp.d) { *o = v.max(0.0); }
+        }
+        for (i, b) in blocks.iter().enumerate() {
+            depthwise(x, &b.dw, b.stride, tmp);
+            b.pw.run(&tmp.d, &mut y.d);
+            (y.side, y.ch) = (tmp.side, b.pw.out);
+            for (j, out) in y.d.chunks_exact_mut(y.ch).enumerate() {
                 let (oy, ox) = (j / y.side * b.stride, j % y.side * b.stride);
                 let at = |dy: usize, dx: usize| &x.d[((oy + dy) * x.side + ox + dx) * x.ch..][..x.ch];
                 if b.stride == 1 { for (o, v) in out.iter_mut().zip(at(0, 0)) { *o += v; } }
@@ -114,12 +135,17 @@ impl Net {
                 }
                 for o in out { *o = o.max(0.0); }
             }
-            let prev = std::mem::replace(&mut x, y);
-            if i == SPLIT { mid = Some(prev); }
+            std::mem::swap(x, y);
+            if i == SPLIT { std::mem::swap(y, mid); }
         }
-        let mid = mid.unwrap();
-        let cat = |a: usize, b: usize| { let mut v = pointwise(&mid, &self.heads[a]).d; v.extend(pointwise(&x, &self.heads[b]).d); v };
-        (cat(0, 1), cat(2, 3))
+        let mut cat = |a: usize, b: usize, out: &mut Vec<f32>| {
+            heads[a].run(&mid.d, out);
+            heads[b].run(&x.d, &mut tmp.d);
+            out.extend_from_slice(&tmp.d);
+        };
+        cat(0, 1, &mut out.0);
+        cat(2, 3, &mut out.1);
+        (&out.0, &out.1)
     }
 }
 
@@ -129,8 +155,10 @@ mod tests {
     fn matches_reference_runtime() {
         let rgb: Vec<f32> = include_bytes!("../tests/data/face128.rgb").iter().map(|&v| v as f32 / 127.5 - 1.0).collect();
         let want: Vec<f32> = include_bytes!("../tests/data/face128.out").chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
-        let (mut got, boxes) = super::Net::new().run(&rgb);
-        got.extend(boxes);
+        let mut net = super::Net::new();
+        net.run(&vec![0.3; rgb.len()]);
+        let (scores, boxes) = net.run(&rgb);
+        let got = [scores, boxes].concat();
         assert_eq!(got.len(), want.len());
         let worst = got.iter().zip(&want).map(|(a, b)| (a - b).abs() / b.abs().max(1.0)).fold(0.0, f32::max);
         assert!(worst < 1e-3, "worst relative error {worst}");
