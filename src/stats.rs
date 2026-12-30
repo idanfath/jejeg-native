@@ -1,0 +1,78 @@
+use crate::{config::data_dir, posture::State};
+use std::{fs, path::PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Day { pub date: String, pub upright: f32, pub slouch: f32, pub tilted: f32, pub away: f32, pub blinks: f32, pub blink_secs: f32 }
+
+impl Day {
+    fn parse(l: &str) -> Option<Day> {
+        let mut p = l.split(' ');
+        let date = p.next()?.to_string();
+        let v: Vec<f32> = p.map(|x| x.parse().ok()).collect::<Option<_>>()?;
+        match v[..] { [upright, slouch, tilted, away, blinks, blink_secs] => Some(Day { date, upright, slouch, tilted, away, blinks, blink_secs }), _ => None }
+    }
+    fn line(&self) -> String { format!("{} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}", self.date, self.upright, self.slouch, self.tilted, self.away, self.blinks, self.blink_secs) }
+    fn seen(&self) -> f32 { self.upright + self.slouch + self.tilted }
+
+    pub fn summary(&self) -> String {
+        if self.seen() < 60.0 { return "nothing yet".into(); }
+        format!("{}, {:.0}% upright", time(self.seen()), self.upright / self.seen() * 100.0)
+    }
+}
+
+fn time(s: f32) -> String { let m = (s / 60.0) as u32; if m < 60 { format!("{m} min") } else { format!("{} h {:02} min", m / 60, m % 60) } }
+
+fn today() -> String {
+    unsafe {
+        let (now, mut t) = (libc::time(std::ptr::null_mut()), std::mem::zeroed());
+        libc::localtime_r(&now, &mut t);
+        format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)
+    }
+}
+
+fn path() -> PathBuf { data_dir().join("days") }
+fn load() -> Vec<Day> { fs::read_to_string(path()).unwrap_or_default().lines().filter_map(Day::parse).collect() }
+
+pub struct Stats { pub day: Day }
+
+impl Stats {
+    pub fn new() -> Self { let d = today(); Stats { day: load().into_iter().find(|x| x.date == d).unwrap_or(Day { date: d, ..Day::default() }) } }
+
+    pub fn add(&mut self, dt: f32, state: State, blinks: f32, blink_secs: f32) {
+        *match state { State::Upright => &mut self.day.upright, State::Slouch => &mut self.day.slouch, State::Lean => &mut self.day.tilted, State::Away => &mut self.day.away } += dt;
+        self.day.blinks += blinks;
+        self.day.blink_secs += blink_secs;
+    }
+
+    pub fn save(&mut self) {
+        let mut all = load();
+        match all.iter_mut().find(|d| d.date == self.day.date) { Some(d) => *d = self.day.clone(), None => all.push(self.day.clone()) }
+        let (p, tmp) = (path(), path().with_extension("new"));
+        let text: String = all.iter().map(|d| d.line() + "\n").collect();
+        if let Err(e) = fs::create_dir_all(data_dir()).and_then(|_| fs::write(&tmp, text)).and_then(|_| fs::rename(&tmp, &p)) { eprintln!("statistics not saved: {e}"); }
+        if self.day.date != today() { *self = Stats::new(); }
+    }
+}
+
+pub fn print() {
+    let all = load();
+    if all.is_empty() { return println!("No statistics yet. They are collected by `jejeg run`."); }
+    println!("{:12}{:>13}{:>10}{:>13}{:>13}{:>14}", "day", "watched", "upright", "slouching", "tilted", "blinks/min");
+    for d in &all[all.len().saturating_sub(7)..] {
+        let up = if d.seen() > 0.0 { format!("{:.0}%", d.upright / d.seen() * 100.0) } else { "-".into() };
+        let blinks = if d.blink_secs >= 60.0 { format!("{:.0}", d.blinks / d.blink_secs * 60.0) } else { "-".into() };
+        println!("{:12}{:>13}{:>10}{:>13}{:>13}{:>14}", d.date, time(d.seen()), up, time(d.slouch), time(d.tilted), blinks);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_day_survives_the_file() {
+        let d = Day { date: "2026-12-31".into(), upright: 3600.0, slouch: 1200.0, tilted: 0.0, away: 60.0, blinks: 40.0, blink_secs: 300.0 };
+        assert_eq!(Day::parse(&d.line()), Some(d.clone()));
+        assert_eq!(d.summary(), "1 h 20 min, 75% upright");
+        assert_eq!(Day::parse("2026-12-31 1 2"), None);
+    }
+}
