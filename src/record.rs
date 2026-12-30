@@ -1,4 +1,4 @@
-use crate::{camera::Camera, cpu_time, die, face::Frame, posture::{Baseline, Session, State}, ram_mb};
+use crate::{camera::Camera, cpu_time, die, face::{Detector, Frame}, posture::{features, Baseline, Session, State}, ram_mb};
 use std::{fs, io::{Read, Write}, os::unix::process::CommandExt, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::atomic::{AtomicBool, Ordering::Relaxed}, time::Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -11,6 +11,12 @@ fn ffmpeg(args: &[&str]) -> Command {
 }
 
 fn spawn(mut c: Command) -> Child { c.spawn().unwrap_or_else(|e| die(format!("can't run ffmpeg: {e}"))) }
+
+fn decode(video: &Path) -> Child {
+    let mut c = ffmpeg(&["-i"]);
+    c.arg(video).args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuyv422", "-"]).stdout(Stdio::piped());
+    spawn(c)
+}
 
 pub fn record(cam: &mut Camera, base: &Baseline, dir: PathBuf, fps: f32, seconds: f32) {
     unsafe {
@@ -28,7 +34,7 @@ pub fn record(cam: &mut Camera, base: &Baseline, dir: PathBuf, fps: f32, seconds
         c
     });
     let mut pipe = enc.stdin.take().unwrap();
-    let mut times = format!("{w} {h} {} {} {} {}\n", base.cy, base.eyes, base.nose_drop, base.roll);
+    let mut times = format!("{w} {h} 2 {} {} {} {}\n", base.cy, base.size, base.nose_drop, base.roll);
     let (start, mut next, mut shown, mut n) = (Instant::now(), 0.0, u32::MAX, 0);
     let mut failed = None;
     println!("Recording. Just use your PC normally. Ctrl+C stops and saves.");
@@ -72,32 +78,59 @@ impl Answer {
     }
 }
 
-pub fn replay(video: &Path, fps: f32, save: bool) {
+fn halve(d: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let px = |x: usize, y: usize| d[y * w * 2 + x * 2] as u32;
+    let uv = |x: usize, y: usize, c: usize| d[y * w * 2 + x / 2 * 4 + c] as u32;
+    let mut o = Vec::with_capacity(d.len() / 4);
+    for y in (0..h).step_by(2) { for x in (0..w).step_by(4) {
+        let l = |x| (px(x, y) + px(x + 1, y) + px(x, y + 1) + px(x + 1, y + 1) + 2) / 4;
+        let c = |c| (uv(x, y, c) + uv(x + 2, y, c) + uv(x, y + 1, c) + uv(x + 2, y + 1, c) + 2) / 4;
+        o.extend([l(x), c(1), l(x + 2), c(3)].map(|v| v as u8));
+    } }
+    o
+}
+
+pub fn replay(video: &Path, fps: Option<f32>, half: bool, save: bool) {
     let times = fs::read_to_string(video.with_extension("times")).unwrap_or_else(|e| die(format!("{}: {e}", video.with_extension("times").display())));
     let mut lines = times.lines();
     let head: Vec<f32> = lines.next().unwrap_or("").split(' ').filter_map(|x| x.parse().ok()).collect();
-    let [w, h, cy, eyes, nose_drop, roll] = head[..] else { die("the .times file is damaged") };
+    let (w, h, mut base) = match head[..] {
+        [w, h, 2.0, cy, size, nose_drop, roll] => (w, h, Some(Baseline { cy, size, nose_drop, roll })),
+        [w, h, _, _, _, _] => (w, h, None),
+        _ => die("the .times file is damaged"),
+    };
     let (w, h) = (w as usize, h as usize);
 
-    let mut dec = spawn({
-        let mut c = ffmpeg(&["-i"]);
-        c.arg(video).args(["-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "yuyv422", "-"]).stdout(Stdio::piped());
-        c
-    });
+    let mut dec = decode(video);
     let mut pipe = dec.stdout.take().unwrap();
     let mut d = vec![0; w * h * 2];
-    let mut s = Session::new(Baseline { cy, eyes, nose_drop, roll });
+    let k = if half { 0.5 } else { 1.0 };
+    if base.is_none() {
+        let mut dec = decode(video);
+        let mut early = Vec::new();
+        let (mut pipe, mut det) = (dec.stdout.take().unwrap(), Detector::new());
+        for _ in lines.clone().take_while(|ms| ms.parse::<f32>().is_ok_and(|t| t < 3000.0)) {
+            pipe.read_exact(&mut d).unwrap_or_else(|e| die(e));
+            early.extend(det.detect(&Frame { w, h, stride: w * 2, d: &d }).and_then(|f| features(&f)));
+        }
+        let _ = (dec.kill(), dec.wait());
+        base = Baseline::from(&early);
+    }
+    let b = base.unwrap_or_else(|| die("no usable face in the first 3 seconds"));
+    let mut s = Session::new(Baseline { cy: b.cy * k, size: b.size * k, ..b });
     let (mut out, mut cpu, mut next, mut last) = (Vec::new(), 0.0, 0.0, 0.0);
     for ms in lines {
         if let Err(e) = pipe.read_exact(&mut d) { die(format!("the video is shorter than its .times file: {e}")); }
         let t = ms.parse::<f32>().unwrap_or_else(|_| die("the .times file is damaged")) / 1000.0;
         if t < next - 0.01 { continue; }
-        next = (next + 1.0 / fps).max(t);
+        let small = if half { halve(&d, w, h) } else { Vec::new() };
+        let frame = if half { Frame { w: w / 2, h: h / 2, stride: w, d: &small } } else { Frame { w, h, stride: w * 2, d: &d } };
         let c = cpu_time();
-        let f = s.step(&Frame { w, h, stride: w * 2, d: &d }, t - last);
+        let f = s.step(&frame, t - last);
         cpu += cpu_time() - c;
+        next = (next + fps.map_or_else(|| s.pause(), |f| 1.0 / f)).max(t);
         last = t;
-        out.push(Answer { t, state: s.tracker.state, v: f.map(|f| { let m = s.tracker.smooth.unwrap(); [m.slump, m.lean * 12.0, f.cy, f.eyes, f.nose_drop] }) });
+        out.push(Answer { t, state: s.tracker.state, v: f.map(|f| { let m = s.tracker.smooth.unwrap(); [m.slump, m.lean * 12.0, f.cy / k, f.size / k, f.nose_drop] }) });
     }
     drop(pipe);
     let _ = dec.wait();
@@ -136,7 +169,7 @@ fn compare(base: &[Answer], new: &[Answer]) {
     }
     println!("\nCompared with the base:\n  same state         {:.1}% of the time", same as f32 / base.len() as f32 * 100.0);
     println!("  face lost / newly found   {lost} / {found} of {} checks", base.len());
-    for (i, name) in ["slouch score", "tilt (deg)", "eye height (px)", "eye distance (px)", "nose"].iter().enumerate() {
+    for (i, name) in ["slouch score", "tilt (deg)", "eye height (px)", "face size (px)", "nose"].iter().enumerate() {
         println!("  {name:18} differs {:.3} on average, {:.3} at most", sum[i] / n.max(1.0), max[i]);
     }
     if !differ.is_empty() { println!("  different at:"); }

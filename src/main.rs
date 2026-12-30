@@ -19,7 +19,9 @@ and nothing is recorded unless you run `jejeg record`.
   jejeg replay FILE  run a recording: the first time saves the answers, later runs compare with them
   jejeg bench        detection speed and memory, without the camera
 
-  --fps N            checks per second (default 5, or 2 with --line, or 15 for record)
+  --fps N            checks per second (default 5; with --line it depends on how much you move; 15 for record)
+  --auto             replay: use the automatic pace of --line
+  --half             replay: shrink the video to 320x240 first
   --line             one line of numbers instead of the picture (lightest)
   --save             replay: make this run the new base
   --seconds N        stop after N seconds
@@ -29,13 +31,15 @@ fn die(e: impl std::fmt::Display) -> ! { eprintln!("jejeg: {e}"); exit(1) }
 
 fn main() {
     let (mut cmd, mut fps, mut line, mut save_base, mut seconds, mut device) = (String::new(), None, false, false, None, "/dev/video0".to_string());
-    let mut file = None;
+    let (mut file, mut auto, mut half) = (None, false, false);
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         let mut num = || args.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or_else(|| die(format!("{a} needs a number")));
         match a.as_str() {
             "--fps" => fps = Some(num().clamp(0.2, 30.0)),
             "--line" => line = true,
+            "--auto" => auto = true,
+            "--half" => half = true,
             "--save" => save_base = true,
             "--seconds" => seconds = Some(num()),
             "--device" => device = args.next().unwrap_or_else(|| die("--device needs a path")),
@@ -46,7 +50,7 @@ fn main() {
         }
     }
     if cmd == "bench" { return bench(); }
-    if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), fps.unwrap_or(5.0), save_base); }
+    if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), (!auto).then(|| fps.unwrap_or(5.0)), half, save_base); }
 
     let saved = load();
     let mut cam = Camera::open(&device).unwrap_or_else(|e| die(e));
@@ -57,7 +61,7 @@ fn main() {
         return record::record(&mut cam, &base, data_dir().join("recordings"), fps.unwrap_or(15.0), seconds.unwrap_or(180.0));
     }
     let picture = !line && std::io::stdout().is_terminal();
-    watch(&mut cam, base, fps.unwrap_or(if picture { 5.0 } else { 2.0 }), picture, seconds.unwrap_or(f32::INFINITY));
+    watch(&mut cam, base, fps.or(picture.then_some(5.0)), picture, seconds.unwrap_or(f32::INFINITY));
 }
 
 fn calibrate(cam: &mut Camera) -> Baseline {
@@ -81,9 +85,9 @@ fn calibrate(cam: &mut Camera) -> Baseline {
     b
 }
 
-fn watch(cam: &mut Camera, base: Baseline, fps: f32, picture: bool, seconds: f32) {
+fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seconds: f32) {
     let tty = std::io::stdout().is_terminal();
-    let (start, step) = (Instant::now(), Duration::from_secs_f32(1.0 / fps));
+    let start = Instant::now();
     let (mut session, mut last) = (Session::new(base), Instant::now());
     let mut drawn = false;
     let (mut cpu, mut cpu_at, mut cpu_pct, mut next) = (cpu_time(), Instant::now(), 0.0, Instant::now());
@@ -102,7 +106,7 @@ fn watch(cam: &mut Camera, base: Baseline, fps: f32, picture: bool, seconds: f32
         }
         let (name, colour) = state.label();
         let detail = match (smooth, f) {
-            (Some(s), Some(f)) => format!("slouch {:5.2}   tilt {:5.1}°   turned {:2.0}°", s.slump, s.lean * 12.0, f.yaw),
+            (Some(s), Some(f)) => format!("slouch {:5.2}   tilt {:5.1}°   {}", s.slump, s.lean * 12.0, if f.facing < 0.5 { "side view" } else { "" }),
             _ => "no face visible".into(),
         };
         let stats = format!("RAM {:.1} MB   CPU {:.1}%", ram_mb(), cpu_pct);
@@ -114,7 +118,8 @@ fn watch(cam: &mut Camera, base: Baseline, fps: f32, picture: bool, seconds: f32
         } else if tty { drawn = false; print!("\r\x1b[K\x1b[1;{colour}m{name}\x1b[0m  {detail}   |  {stats}"); let _ = std::io::stdout().flush(); }
         else { println!("{name}  {detail}   |  {stats}"); }
 
-        next = (next + step).max(Instant::now() - step);
+        let step = Duration::from_secs_f32(fps.map_or_else(|| session.pause(), |f| 1.0 / f));
+        next = (next + step).max(Instant::now());
         sleep(next.saturating_duration_since(Instant::now()));
     }
     if tty { println!(); }
@@ -139,7 +144,7 @@ fn detect_files(files: impl Iterator<Item = String>) {
         let d = fs::read(&p).unwrap_or_else(|e| die(format!("{p}: {e}")));
         if d.len() != 640 * 480 * 2 { die(format!("{p}: not a 640x480 YUYV frame")); }
         match det.detect(&face::Frame { w: 640, h: 480, stride: 1280, d: &d }).and_then(|f| features(&f)) {
-            Some(f) => println!("{:.3} {:.3} {:.4} {:.3} {:.2}", f.cy, f.eyes, f.nose_drop, f.roll, f.yaw),
+            Some(f) => println!("{:.3} {:.3} {:.4} {:.3} {:.2}", f.cy, f.size, f.nose_drop, f.roll, f.facing),
             None => println!("none"),
         }
     }
@@ -156,13 +161,13 @@ fn data_dir() -> PathBuf {
 
 fn save(b: &Baseline) {
     let p = path();
-    let r = fs::create_dir_all(p.parent().unwrap()).and_then(|_| fs::write(&p, format!("{} {} {} {}\n", b.cy, b.eyes, b.nose_drop, b.roll)));
+    let r = fs::create_dir_all(p.parent().unwrap()).and_then(|_| fs::write(&p, format!("2 {} {} {} {}\n", b.cy, b.size, b.nose_drop, b.roll)));
     if let Err(e) = r { eprintln!("calibration not saved: {e}"); }
 }
 
 fn load() -> Option<Baseline> {
     let v: Vec<f32> = fs::read_to_string(path()).ok()?.split_whitespace().map(|x| x.parse().ok()).collect::<Option<_>>()?;
-    match v[..] { [cy, eyes, nose_drop, roll] if eyes > 0.0 => Some(Baseline { cy, eyes, nose_drop, roll }), _ => None }
+    match v[..] { [2.0, cy, size, nose_drop, roll] if size > 0.0 => Some(Baseline { cy, size, nose_drop, roll }), _ => None }
 }
 
 fn ram_mb() -> f32 {

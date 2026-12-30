@@ -42,8 +42,8 @@ fn bar(name: &str, v: f32, note: &str) -> String {
 pub fn draw(size: (f32, f32), f: Option<&Features>, base: &Baseline, state: State, smooth: Option<Deviation>, stats: &str) -> String {
     let (name, colour) = state.label();
     let mut c = Canvas { bits: vec![0; COLS * PIC_ROWS], colour: vec![0; COLS * PIC_ROWS] };
-    c.face(size.0, f.map_or(size.0 / 2.0, |f| f.cx), base.cy, base.eyes, base.nose_drop, base.roll, 9, 90);
-    if let Some(f) = f { c.face(size.0, f.cx, f.cy, f.eyes, f.nose_drop, f.roll, 2, colour); }
+    c.face(size.0, f.map_or(size.0 / 2.0, |f| f.cx), base.cy, base.size, base.nose_drop, base.roll, 9, 90);
+    if let Some(f) = f { c.face(size.0, f.cx, f.cy, f.size, f.nose_drop, base.roll + (f.roll - base.roll) * f.facing, 2, colour); }
 
     let mut o = format!("\x1b[1;{colour}m{name}\x1b[0m\x1b[K\n");
     for row in 0..PIC_ROWS {
@@ -64,7 +64,7 @@ pub fn draw(size: (f32, f32), f: Option<&Features>, base: &Baseline, state: Stat
 }
 
 fn why(f: &Features, b: &Baseline) -> String {
-    let (lower, closer, down) = ((f.cy - b.cy) / b.eyes, f.eyes / b.eyes - 1.0, f.nose_drop - b.nose_drop);
+    let (lower, closer, down) = ((f.cy - b.cy) / b.size, f.size / b.size - 1.0, f.nose_drop - b.nose_drop);
     let mut v = Vec::new();
     if lower.abs() > 0.12 { v.push(if lower > 0.0 { "head lower" } else { "head higher" }); }
     if closer.abs() > 0.08 { v.push(if closer > 0.0 { "closer" } else { "further back" }); }
@@ -78,8 +78,8 @@ mod tests {
     use super::*;
     #[test]
     fn keeps_its_height_and_explains_the_slouch() {
-        let b = Baseline { cy: 200.0, eyes: 70.0, nose_drop: 0.5, roll: 0.0 };
-        let f = Features { cx: 320.0, cy: 250.0, eyes: 80.0, nose_drop: 0.6, roll: 8.0, yaw: 0.0, bottom: 380.0 };
+        let b = Baseline { cy: 200.0, size: 70.0, nose_drop: 0.5, roll: 0.0 };
+        let f = Features { cx: 320.0, cy: 250.0, size: 80.0, nose_drop: 0.6, roll: 8.0, facing: 1.0, bottom: 380.0 };
         let d = deviation(&f, &b);
         let s = draw((640.0, 480.0), Some(&f), &b, State::Slouch, Some(d), "stats");
         println!("{s}");

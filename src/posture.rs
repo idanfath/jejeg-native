@@ -1,36 +1,36 @@
 use crate::face::{Detector, Face, Frame};
 
 #[derive(Clone, Copy, Debug)]
-pub struct Features { pub cx: f32, pub cy: f32, pub eyes: f32, pub nose_drop: f32, pub roll: f32, pub yaw: f32, pub bottom: f32 }
+pub struct Features {
+    pub cx: f32, pub cy: f32, pub size: f32, pub nose_drop: f32, pub roll: f32,
+    pub facing: f32,
+    pub bottom: f32,
+}
+
+const EYES_PER_HEIGHT: f32 = 0.455;
 
 pub fn features(f: &Face) -> Option<Features> {
     let [a, b, nose, ..] = f.k;
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-    let eyes = dx.hypot(dy);
-    if eyes < 4.0 { return None; }
-    let (ex, ey) = (dx / eyes, dy / eyes);
-    let c = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-    let v = [nose[0] - c[0], nose[1] - c[1]];
-    let yaw = ((v[0] * ex + v[1] * ey).abs() / eyes / 0.6).min(1.0).asin();
+    let (dx, dy, size) = (b[0] - a[0], b[1] - a[1], f.h * EYES_PER_HEIGHT);
+    if size < 4.0 { return None; }
+    let cy = (a[1] + b[1]) / 2.0;
     Some(Features {
-        cx: c[0],
-        cy: c[1],
-        eyes: eyes / yaw.cos().max(0.5),
-        nose_drop: (v[1] * ex - v[0] * ey) / eyes,
-        roll: ey.atan2(ex).to_degrees(),
-        yaw: yaw.to_degrees(),
+        cx: (a[0] + b[0]) / 2.0, cy, size,
+        nose_drop: (nose[1] - cy) / size,
+        roll: dy.atan2(dx).to_degrees(),
+        facing: ((dx.hypot(dy) / size - 0.55) / 0.25).clamp(0.0, 1.0),
         bottom: f.y + f.h / 2.0,
     })
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct Baseline { pub cy: f32, pub eyes: f32, pub nose_drop: f32, pub roll: f32 }
+pub struct Baseline { pub cy: f32, pub size: f32, pub nose_drop: f32, pub roll: f32 }
 
 impl Baseline {
     pub fn from(samples: &[Features]) -> Option<Baseline> {
         if samples.len() < 10 { return None; }
         let mid = |k: fn(&Features) -> f32| { let mut v: Vec<f32> = samples.iter().map(k).collect(); v.sort_by(f32::total_cmp); v[v.len() / 2] };
-        Some(Baseline { cy: mid(|f| f.cy), eyes: mid(|f| f.eyes), nose_drop: mid(|f| f.nose_drop), roll: mid(|f| f.roll) })
+        Some(Baseline { cy: mid(|f| f.cy), size: mid(|f| f.size), nose_drop: mid(|f| f.nose_drop), roll: mid(|f| f.roll) })
     }
 }
 
@@ -38,10 +38,10 @@ impl Baseline {
 pub struct Deviation { pub slump: f32, pub lean: f32 }
 
 pub fn deviation(f: &Features, b: &Baseline) -> Deviation {
-    let lower = (f.cy - b.cy) / b.eyes;
-    let closer = f.eyes / b.eyes - 1.0;
+    let lower = (f.cy - b.cy) / b.size;
+    let closer = f.size / b.size - 1.0;
     let pitched = f.nose_drop - b.nose_drop;
-    Deviation { slump: 0.6 * lower / 0.3 + 0.25 * closer / 0.1 + 0.25 * pitched / 0.1, lean: -(f.roll - b.roll) / 12.0 }
+    Deviation { slump: 0.6 * lower / 0.3 + 0.25 * closer / 0.1 + 0.25 * pitched / 0.1, lean: -(f.roll - b.roll) / 12.0 * f.facing }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -76,26 +76,39 @@ impl Tracker {
     }
 }
 
-pub struct Session { pub det: Detector, pub base: Baseline, pub tracker: Tracker, last_seen: Option<(Features, f32)> }
+pub struct Session { pub det: Detector, pub base: Baseline, pub tracker: Tracker, last_seen: Option<(Features, f32)>, busy: f32 }
+
+const BUSY_STEP: f32 = 0.5;
+const CALM_STEP: f32 = 2.0;
 
 impl Session {
-    pub fn new(base: Baseline) -> Self { Session { det: Detector::new(), base, tracker: Tracker::new(), last_seen: None } }
+    pub fn new(base: Baseline) -> Self { Session { det: Detector::new(), base, tracker: Tracker::new(), last_seen: None, busy: 3.0 } }
 
     pub fn step(&mut self, frame: &Frame, dt: f32) -> Option<Features> {
         let f = self.det.detect(frame).and_then(|x| features(&x));
         let dev = f.map(|f| deviation(&f, &self.base));
         if let (Some(f), Some(d)) = (f, dev) { self.last_seen = Some((f, d.slump)); }
         let lost_down = self.last_seen.is_some_and(|(f, slump)| f.bottom > frame.h as f32 * 0.92 || slump > 0.8);
-        self.tracker.update(dt, dev, lost_down);
+        let (was, before) = (self.tracker.state, self.tracker.smooth);
+        let state = self.tracker.update(dt, dev, lost_down);
+        let near = |v: f32| (0.7..1.3).contains(&v);
+        let moved = match (before, dev) {
+            (Some(s), Some(d)) => (d.slump - s.slump).abs() > 0.2 || (d.lean - s.lean).abs() > 0.25 || near(d.slump) || near(d.lean.abs()),
+            (None, None) => false,
+            _ => true,
+        };
+        self.busy = if moved || state != was { 2.0 } else { self.busy - dt };
         f
     }
+
+    pub fn pause(&self) -> f32 { if self.busy > 0.0 { BUSY_STEP } else { CALM_STEP } }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    const B: Baseline = Baseline { cy: 200.0, eyes: 60.0, nose_drop: 0.5, roll: 0.0 };
-    const F: Features = Features { cx: 320.0, cy: 200.0, eyes: 60.0, nose_drop: 0.5, roll: 0.0, yaw: 0.0, bottom: 300.0 };
+    const B: Baseline = Baseline { cy: 200.0, size: 60.0, nose_drop: 0.5, roll: 0.0 };
+    const F: Features = Features { cx: 320.0, cy: 200.0, size: 60.0, nose_drop: 0.5, roll: 0.0, facing: 1.0, bottom: 300.0 };
 
     #[test]
     fn slouch_and_lean_with_hysteresis() {
@@ -106,6 +119,12 @@ mod tests {
         assert_eq!((0..5).map(|_| go(Features { cy: 226.0, ..F })).last(), Some(State::Slouch));
         assert_eq!((0..5).map(|_| go(F)).last(), Some(State::Upright));
         assert_eq!((0..5).map(|_| go(Features { roll: 15.0, ..F })).last(), Some(State::Lean));
+    }
+
+    #[test]
+    fn eye_line_noise_from_the_side_is_not_a_tilt() {
+        let d = deviation(&Features { roll: 40.0, facing: 0.0, ..F }, &B);
+        assert_eq!((d.slump, d.lean.abs()), (0.0, 0.0));
     }
 
     #[test]
