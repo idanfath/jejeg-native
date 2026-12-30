@@ -71,11 +71,13 @@ fn sample(f: &Frame, c: Crop, out: &mut [f32]) {
         let inv = 1.0 / (n * n) as f32;
         for (px, a) in line.chunks_exact_mut(3).zip(&acc) {
             let m = a[3] as f32;
-            let (y, u, v) = (1.164 * (a[0] as f32 - 16.0 * m), a[1] as f32 - 128.0 * m, a[2] as f32 - 128.0 * m);
-            for (o, v) in px.iter_mut().zip([y + 1.596 * v, y - 0.392 * u - 0.813 * v, y + 2.017 * u]) { *o = (v * inv).clamp(0.0, 255.0) / 127.5 - 1.0; }
+            for (o, v) in px.iter_mut().zip(rgb(a[0] as f32 - 16.0 * m, a[1] as f32 - 128.0 * m, a[2] as f32 - 128.0 * m)) { *o = (v * inv).clamp(0.0, 255.0) / 127.5 - 1.0; }
         }
     }
 }
+
+#[inline(always)]
+pub fn rgb(y: f32, u: f32, v: f32) -> [f32; 3] { let y = 1.164 * y; [y + 1.596 * v, y - 0.392 * u - 0.813 * v, y + 2.017 * u] }
 
 fn anchor(i: usize) -> [f32; 2] {
     let (cell, n) = if i < 512 { (i / 2, 16) } else { ((i - 512) / 6, 8) };

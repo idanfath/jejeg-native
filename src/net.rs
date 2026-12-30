@@ -10,13 +10,13 @@ const SPLIT: usize = 11;
 const PANEL: usize = 16;
 const PIXELS: usize = 4;
 
-struct Dense { w: Vec<[f32; PANEL]>, b: Vec<[f32; PANEL]>, n: usize, out: usize }
-struct Depthwise { w: Vec<f32>, b: Vec<f32> }
+pub(crate) struct Dense { w: Vec<[f32; PANEL]>, b: Vec<[f32; PANEL]>, n: usize, out: usize }
+pub(crate) struct Depthwise { w: Vec<f32>, b: Vec<f32> }
 struct Block { dw: Depthwise, pw: Dense, stride: usize }
 pub struct Net { stem: Dense, blocks: Vec<Block>, heads: [Dense; 4], x: Map, y: Map, tmp: Map, mid: Map, out: (Vec<f32>, Vec<f32>) }
 
 #[derive(Default)]
-struct Map { side: usize, ch: usize, d: Vec<f32> }
+pub(crate) struct Map { pub side: usize, pub ch: usize, pub d: Vec<f32> }
 
 fn f16(h: u16) -> f32 {
     let (s, e, m) = ((h >> 15) as u32, ((h >> 10) & 31) as u32, (h & 1023) as u32);
@@ -24,14 +24,15 @@ fn f16(h: u16) -> f32 {
     f32::from_bits(s << 31 | (e + 112) << 23 | m << 13)
 }
 
-struct Reader { at: usize }
+pub(crate) struct Reader { pub src: &'static [u8], pub at: usize }
 impl Reader {
-    fn take(&mut self, n: usize) -> Vec<f32> {
-        let v = WEIGHTS[self.at * 2..(self.at + n) * 2].chunks_exact(2).map(|c| f16(u16::from_le_bytes([c[0], c[1]]))).collect();
+    pub fn take(&mut self, n: usize) -> Vec<f32> {
+        let v = self.src[self.at * 2..(self.at + n) * 2].chunks_exact(2).map(|c| f16(u16::from_le_bytes([c[0], c[1]]))).collect();
         self.at += n;
         v
     }
-    fn dense(&mut self, n: usize, out: usize) -> Dense {
+    pub fn depthwise(&mut self, ch: usize) -> Depthwise { Depthwise { w: self.take(9 * ch), b: self.take(ch) } }
+    pub fn dense(&mut self, n: usize, out: usize) -> Dense {
         let (w, b) = (self.take(out * n), self.take(out));
         let panels = out.div_ceil(PANEL);
         let mut d = Dense { w: vec![[0.0; PANEL]; panels * n], b: vec![[0.0; PANEL]; panels], n, out };
@@ -44,7 +45,7 @@ impl Reader {
 }
 
 impl Dense {
-    fn run(&self, x: &[f32], d: &mut Vec<f32>) {
+    pub fn run(&self, x: &[f32], d: &mut Vec<f32>) {
         let (n, out) = (self.n, self.out);
         d.resize(x.len() / n * out, 0.0);
         for (x, d) in x.chunks_exact(n * PIXELS).zip(d.chunks_exact_mut(out * PIXELS)) {
@@ -67,9 +68,9 @@ impl Dense {
 
 fn pad(side: usize, k: usize, s: usize) -> usize { ((side.div_ceil(s) - 1) * s + k).saturating_sub(side) / 2 }
 
-fn depthwise(x: &Map, l: &Depthwise, s: usize, out: &mut Map) {
+pub(crate) fn depthwise(x: &Map, l: &Depthwise, s: usize, out: &mut Map) {
     let (n, ch, p) = (x.side.div_ceil(s), x.ch, pad(x.side, 3, s));
-    let zero = [0.0; 96];
+    let zero = [0.0; 128];
     (out.side, out.ch) = (n, ch);
     out.d.resize(n * n * ch, 0.0);
     let w: [&[f32]; 9] = std::array::from_fn(|k| &l.w[k * ch..][..ch]);
@@ -89,11 +90,11 @@ fn depthwise(x: &Map, l: &Depthwise, s: usize, out: &mut Map) {
 
 impl Net {
     pub fn new() -> Net {
-        let mut r = Reader { at: 0 };
+        let mut r = Reader { src: WEIGHTS, at: 0 };
         let stem = r.dense(75, 24);
         let mut ch = 24;
         let blocks = BLOCKS.iter().map(|&(out, stride)| {
-            let dw = Depthwise { w: r.take(9 * ch), b: r.take(ch) };
+            let dw = r.depthwise(ch);
             let pw = r.dense(ch, out);
             ch = out;
             Block { dw, pw, stride }

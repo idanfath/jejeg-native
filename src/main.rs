@@ -1,5 +1,7 @@
+mod blink;
 mod camera;
 mod face;
+mod mesh;
 mod net;
 mod posture;
 mod record;
@@ -7,7 +9,7 @@ mod view;
 
 use camera::Camera;
 use face::Detector;
-use posture::{features, Baseline, Features, Session};
+use posture::{features, Baseline, Session};
 use std::{env, fs, io::{IsTerminal, Write}, path::PathBuf, process::exit, thread::sleep, time::{Duration, Instant}};
 
 const HELP: &str = "jejeg: watches your posture through the webcam. Nothing is sent anywhere,
@@ -22,6 +24,7 @@ and nothing is recorded unless you run `jejeg record`.
   --fps N            checks per second (default 5; with --line it depends on how much you move; 15 for record)
   --auto             replay: use the automatic pace of --line
   --half             replay: shrink the video to 320x240 first
+  --blink a|b        also count blinks. a: light, looks at the iris edges. b: detailed face model
   --line             one line of numbers instead of the picture (lightest)
   --save             replay: make this run the new base
   --seconds N        stop after N seconds
@@ -32,12 +35,18 @@ fn die(e: impl std::fmt::Display) -> ! { eprintln!("jejeg: {e}"); exit(1) }
 fn main() {
     let (mut cmd, mut fps, mut line, mut save_base, mut seconds, mut device) = (String::new(), None, false, false, None, "/dev/video0".to_string());
     let (mut file, mut auto, mut half) = (None, false, false);
+    let mut eyes = None;
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         let mut num = || args.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or_else(|| die(format!("{a} needs a number")));
         match a.as_str() {
             "--fps" => fps = Some(num().clamp(0.2, 30.0)),
             "--line" => line = true,
+            "--blink" => eyes = Some(match args.next().as_deref() {
+                Some("a") => blink::Eyes::Edges,
+                Some("b") => blink::Eyes::Lids(Box::new(mesh::Eyelids::new())),
+                _ => die("--blink needs a or b"),
+            }),
             "--auto" => auto = true,
             "--half" => half = true,
             "--save" => save_base = true,
@@ -50,7 +59,7 @@ fn main() {
         }
     }
     if cmd == "bench" { return bench(); }
-    if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), (!auto).then(|| fps.unwrap_or(5.0)), half, save_base); }
+    if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), (!auto).then(|| fps.unwrap_or(5.0)), half, save_base, eyes); }
 
     let saved = load();
     let mut cam = Camera::open(&device).unwrap_or_else(|e| die(e));
@@ -60,8 +69,9 @@ fn main() {
         let mut cam = Camera::open_continuous(&device).unwrap_or_else(|e| die(e));
         return record::record(&mut cam, &base, data_dir().join("recordings"), fps.unwrap_or(15.0), seconds.unwrap_or(180.0));
     }
+    if eyes.is_some() { drop(cam); cam = Camera::open_continuous(&device).unwrap_or_else(|e| die(e)); }
     let picture = !line && std::io::stdout().is_terminal();
-    watch(&mut cam, base, fps.or(picture.then_some(5.0)), picture, seconds.unwrap_or(f32::INFINITY));
+    watch(&mut cam, base, fps.or(picture.then_some(5.0)), picture, seconds.unwrap_or(f32::INFINITY), eyes);
 }
 
 fn calibrate(cam: &mut Camera) -> Baseline {
@@ -85,18 +95,28 @@ fn calibrate(cam: &mut Camera) -> Baseline {
     b
 }
 
-fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seconds: f32) {
+fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seconds: f32, eyes: Option<blink::Eyes>) {
     let tty = std::io::stdout().is_terminal();
     let start = Instant::now();
     let (mut session, mut last) = (Session::new(base), Instant::now());
-    let mut drawn = false;
+    let blinking = eyes.is_some();
+    session.blinks = eyes.map(blink::Blinks::new);
+    let (mut drawn, mut due, mut shown, mut was_closed) = (false, 0.0, 0.0, false);
     let (mut cpu, mut cpu_at, mut cpu_pct, mut next) = (cpu_time(), Instant::now(), 0.0, Instant::now());
     while start.elapsed().as_secs_f32() < seconds {
-        let (f, size): (Option<Features>, _) = cam.frame(|fr| {
+        let seen = cam.frame(|fr| {
+            let t = start.elapsed().as_secs_f32();
+            if blinking { if t < due - 0.01 { return None; } due = (due + 1.0 / blink::FPS).max(t); }
             let dt = last.elapsed().as_secs_f32();
             last = Instant::now();
-            (session.step(fr, dt), (fr.w as f32, fr.h as f32))
+            Some((session.step(fr, dt), (fr.w as f32, fr.h as f32)))
         }).unwrap_or_else(|e| die(e));
+        let Some((f, size)) = seen else { continue };
+        if blinking {
+            let (t, closed) = (start.elapsed().as_secs_f32(), session.blinks.as_ref().unwrap().closed());
+            if t - shown < 0.19 && closed == was_closed { continue; }
+            (shown, was_closed) = (t, closed);
+        }
         let (state, smooth) = (session.tracker.state, session.tracker.smooth);
 
         if cpu_at.elapsed().as_secs_f32() > 3.0 {
@@ -109,15 +129,17 @@ fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seco
             (Some(s), Some(f)) => format!("slouch {:5.2}   tilt {:5.1}°   {}", s.slump, s.lean * 12.0, if f.facing < 0.5 { "side view" } else { "" }),
             _ => "no face visible".into(),
         };
+        let detail = session.blinks.as_ref().map_or(detail.clone(), |b| format!("{detail}   {}", view::blink_text(b)));
         let stats = format!("RAM {:.1} MB   CPU {:.1}%", ram_mb(), cpu_pct);
         if picture && fits() {
             let up = if drawn { format!("\x1b[{}A\r", view::ROWS) } else { String::new() };
-            print!("{up}{}", view::draw(size, f.as_ref(), &base, state, smooth, &stats));
+            print!("{up}{}", view::draw(size, f.as_ref(), &base, state, smooth, session.blinks.as_ref(), &stats));
             let _ = std::io::stdout().flush();
             drawn = true;
         } else if tty { drawn = false; print!("\r\x1b[K\x1b[1;{colour}m{name}\x1b[0m  {detail}   |  {stats}"); let _ = std::io::stdout().flush(); }
         else { println!("{name}  {detail}   |  {stats}"); }
 
+        if blinking { continue; }
         let step = Duration::from_secs_f32(fps.map_or_else(|| session.pause(), |f| 1.0 / f));
         next = (next + step).max(Instant::now());
         sleep(next.saturating_duration_since(Instant::now()));

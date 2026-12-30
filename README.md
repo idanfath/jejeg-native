@@ -7,14 +7,17 @@ recorded unless you run `jejeg record`.
     ./target/release/jejeg              # calibrates the first time, then watches
     ./target/release/jejeg calibrate    # redo the calibration
     ./target/release/jejeg --line       # one line of numbers, lightest
+    ./target/release/jejeg --blink b    # also count blinks (experiment: a = light, b = detailed model)
     ./target/release/jejeg bench        # speed and memory, no camera
 
 Calibration is saved in `~/.config/jejeg/calibration`.
 
 - `src/net.rs`: BlazeFace (MediaPipe's small face detector, Apache 2.0), hand-written, no ML library
 - `src/face.rs`: frame to face points, zooming in on the last known face
+- `src/mesh.rs`: MediaPipe's face landmark model (Apache 2.0), hand-written, for `--blink b`
+- `src/blink.rs`: blink counting, and the light method `--blink a`
 - `src/posture.rs`: slouch and tilt rules from JejegApp, face only
-- `src/view.rs`: the terminal picture (needs 48x25)
+- `src/view.rs`: the terminal picture (needs 48x26)
 - `src/record.rs`: record and replay
 - `src/camera.rs`: V4L2 webcam
 ## Did an optimization break something?

@@ -1,4 +1,4 @@
-use crate::face::{Detector, Face, Frame};
+use crate::{blink::{edges, Blinks, Eyes}, face::{Detector, Face, Frame}};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Features {
@@ -76,16 +76,38 @@ impl Tracker {
     }
 }
 
-pub struct Session { pub det: Detector, pub base: Baseline, pub tracker: Tracker, last_seen: Option<(Features, f32)>, busy: f32 }
+pub struct Session { pub det: Detector, pub base: Baseline, pub tracker: Tracker, last_seen: Option<(Features, f32)>, busy: f32, pub blinks: Option<Blinks>, since: f32, last: Option<Features> }
 
 const BUSY_STEP: f32 = 0.5;
 const CALM_STEP: f32 = 2.0;
 
 impl Session {
-    pub fn new(base: Baseline) -> Self { Session { det: Detector::new(), base, tracker: Tracker::new(), last_seen: None, busy: 3.0 } }
+    pub fn new(base: Baseline) -> Self { Session { det: Detector::new(), base, tracker: Tracker::new(), last_seen: None, busy: 3.0, blinks: None, since: 0.0, last: None } }
 
     pub fn step(&mut self, frame: &Frame, dt: f32) -> Option<Features> {
-        let f = self.det.detect(frame).and_then(|x| features(&x));
+        self.since += dt;
+        if let (Some(b), Some(last)) = (&mut self.blinks, self.last) {
+            if let Eyes::Lids(m) = &mut b.eyes {
+                if self.since < 0.19 && m.tracking() {
+                    let v = m.look(frame);
+                    b.update(dt, v.filter(|_| last.facing > 0.5));
+                    return self.last;
+                }
+            }
+        }
+        let gap = std::mem::take(&mut self.since);
+        let face = self.det.detect(frame);
+        let f = face.as_ref().and_then(features);
+        self.last = f;
+        if let Some(b) = &mut self.blinks {
+            let v = match (&mut b.eyes, &face, f) {
+                (Eyes::Edges, Some(g), Some(f)) => edges(frame, g, f.size),
+                (Eyes::Lids(m), Some(g), _) => { if !m.tracking() { m.start(g); } m.look(frame) }
+                _ => None,
+            };
+            b.update(dt, v.filter(|_| f.is_some_and(|f| f.facing > 0.5)));
+        }
+        let dt = gap;
         let dev = f.map(|f| deviation(&f, &self.base));
         if let (Some(f), Some(d)) = (f, dev) { self.last_seen = Some((f, d.slump)); }
         let lost_down = self.last_seen.is_some_and(|(f, slump)| f.bottom > frame.h as f32 * 0.92 || slump > 0.8);
