@@ -1,4 +1,4 @@
-use crate::face::Face;
+use crate::face::{Detector, Face, Frame};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Features { pub cx: f32, pub cy: f32, pub eyes: f32, pub nose_drop: f32, pub roll: f32, pub yaw: f32, pub bottom: f32 }
@@ -73,6 +73,21 @@ impl Tracker {
         let limit = |st| if self.state == st { 0.75 } else { 1.0 };
         self.state = if s.slump > limit(State::Slouch) { State::Slouch } else if s.lean.abs() > limit(State::Lean) { State::Lean } else { State::Upright };
         self.state
+    }
+}
+
+pub struct Session { pub det: Detector, pub base: Baseline, pub tracker: Tracker, last_seen: Option<(Features, f32)> }
+
+impl Session {
+    pub fn new(base: Baseline) -> Self { Session { det: Detector::new(), base, tracker: Tracker::new(), last_seen: None } }
+
+    pub fn step(&mut self, frame: &Frame, dt: f32) -> Option<Features> {
+        let f = self.det.detect(frame).and_then(|x| features(&x));
+        let dev = f.map(|f| deviation(&f, &self.base));
+        if let (Some(f), Some(d)) = (f, dev) { self.last_seen = Some((f, d.slump)); }
+        let lost_down = self.last_seen.is_some_and(|(f, slump)| f.bottom > frame.h as f32 * 0.92 || slump > 0.8);
+        self.tracker.update(dt, dev, lost_down);
+        f
     }
 }
 

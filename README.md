@@ -1,6 +1,7 @@
 # jejeg-native (prototype)
 
-Watches your posture through the webcam, from the terminal. Linux only for now. Nothing is recorded or sent.
+Watches your posture through the webcam, from the terminal. Linux only for now. Nothing is sent anywhere, and nothing is
+recorded unless you run `jejeg record`.
 
     cargo build --release
     ./target/release/jejeg              # calibrates the first time, then watches
@@ -14,5 +15,16 @@ Calibration is saved in `~/.config/jejeg/calibration`.
 - `src/face.rs`: frame to face points, zooming in on the last known face
 - `src/posture.rs`: slouch and tilt rules from JejegApp, face only
 - `src/view.rs`: the terminal picture (needs 48x25)
+- `src/record.rs`: record and replay
 - `src/camera.rs`: V4L2 webcam
+## Did an optimization break something?
+
+    ./target/release/jejeg record           # 3 minutes of normal use, lossless (needs ffmpeg)
+    ./target/release/jejeg replay FILE.mkv  # first run saves the answers, later runs compare with them
+
+Recordings stay in `~/.local/share/jejeg/recordings`, outside this folder. This shows whether answers *changed*,
+not whether they were right.
+
+## Notes
+
 - `tools/`: weight export and reference test data (Python, only needed when changing the model)

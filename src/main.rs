@@ -2,63 +2,73 @@ mod camera;
 mod face;
 mod net;
 mod posture;
+mod record;
 mod view;
 
 use camera::Camera;
 use face::Detector;
-use posture::{deviation, features, Baseline, Features, Tracker};
+use posture::{features, Baseline, Features, Session};
 use std::{env, fs, io::{IsTerminal, Write}, path::PathBuf, process::exit, thread::sleep, time::{Duration, Instant}};
 
-const HELP: &str = "jejeg: watches your posture through the webcam. Nothing is recorded or sent.
+const HELP: &str = "jejeg: watches your posture through the webcam. Nothing is sent anywhere,
+and nothing is recorded unless you run `jejeg record`.
 
   jejeg              watch (calibrates first if needed)
   jejeg calibrate    sit straight for 5 seconds, then watch
+  jejeg record       save webcam video for testing (3 minutes, on this PC only)
+  jejeg replay FILE  run a recording: the first time saves the answers, later runs compare with them
   jejeg bench        detection speed and memory, without the camera
 
-  --fps N            checks per second (default 5, or 2 with --line)
+  --fps N            checks per second (default 5, or 2 with --line, or 15 for record)
   --line             one line of numbers instead of the picture (lightest)
+  --save             replay: make this run the new base
   --seconds N        stop after N seconds
   --device PATH      camera (default /dev/video0)";
 
 fn die(e: impl std::fmt::Display) -> ! { eprintln!("jejeg: {e}"); exit(1) }
 
 fn main() {
-    let (mut cmd, mut fps, mut line, mut seconds, mut device) = (String::new(), None, false, f32::INFINITY, "/dev/video0".to_string());
+    let (mut cmd, mut fps, mut line, mut save_base, mut seconds, mut device) = (String::new(), None, false, false, None, "/dev/video0".to_string());
+    let mut file = None;
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         let mut num = || args.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or_else(|| die(format!("{a} needs a number")));
         match a.as_str() {
             "--fps" => fps = Some(num().clamp(0.2, 30.0)),
             "--line" => line = true,
-            "--seconds" => seconds = num(),
+            "--save" => save_base = true,
+            "--seconds" => seconds = Some(num()),
             "--device" => device = args.next().unwrap_or_else(|| die("--device needs a path")),
             "-h" | "--help" | "help" => return println!("{HELP}"),
-            "calibrate" | "bench" | "detect" => { cmd = a; if cmd == "detect" { return detect_files(args) } }
+            "calibrate" | "bench" | "detect" | "record" | "replay" if cmd.is_empty() => { cmd = a; if cmd == "detect" { return detect_files(args) } }
+            _ if cmd == "replay" && file.is_none() && !a.starts_with('-') => file = Some(PathBuf::from(a)),
             _ => die(format!("unknown option {a}\n\n{HELP}")),
         }
     }
     if cmd == "bench" { return bench(); }
+    if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), fps.unwrap_or(5.0), save_base); }
 
     let saved = load();
     let mut cam = Camera::open(&device).unwrap_or_else(|e| die(e));
-    let mut det = Detector::new();
-    let base = match saved { Some(b) if cmd != "calibrate" => b, _ => calibrate(&mut cam, &mut det) };
+    let base = match saved { Some(b) if cmd != "calibrate" => b, _ => calibrate(&mut cam) };
+    if cmd == "record" {
+        drop(cam);
+        let mut cam = Camera::open_continuous(&device).unwrap_or_else(|e| die(e));
+        return record::record(&mut cam, &base, data_dir().join("recordings"), fps.unwrap_or(15.0), seconds.unwrap_or(180.0));
+    }
     let picture = !line && std::io::stdout().is_terminal();
-    watch(&mut cam, &mut det, base, fps.unwrap_or(if picture { 5.0 } else { 2.0 }), picture, seconds);
+    watch(&mut cam, base, fps.unwrap_or(if picture { 5.0 } else { 2.0 }), picture, seconds.unwrap_or(f32::INFINITY));
 }
 
-fn look(cam: &mut Camera, det: &mut Detector) -> (Option<Features>, (f32, f32)) {
-    cam.frame(|f| (det.detect(f).and_then(|x| features(&x)), (f.w as f32, f.h as f32))).unwrap_or_else(|e| die(e))
-}
-
-fn calibrate(cam: &mut Camera, det: &mut Detector) -> Baseline {
+fn calibrate(cam: &mut Camera) -> Baseline {
+    let mut det = Detector::new();
     println!("Sit up straight and look at the screen.");
     let start = Instant::now();
     let mut samples = Vec::new();
     loop {
         let t = start.elapsed().as_secs_f32();
         if t > 8.0 { break; }
-        let f = look(cam, det).0;
+        let f = cam.frame(|f| det.detect(f).and_then(|x| features(&x))).unwrap_or_else(|e| die(e));
         if t > 3.0 { samples.extend(f); }
         let text = if t < 3.0 { format!("starting in {:.0}", (3.0 - t).ceil()) } else { format!("hold still {:.0}", (8.0 - t).ceil()) };
         print!("\r\x1b[K{text}{}", if f.is_none() { "   (no face visible)" } else { "" });
@@ -71,20 +81,19 @@ fn calibrate(cam: &mut Camera, det: &mut Detector) -> Baseline {
     b
 }
 
-fn watch(cam: &mut Camera, det: &mut Detector, base: Baseline, fps: f32, picture: bool, seconds: f32) {
+fn watch(cam: &mut Camera, base: Baseline, fps: f32, picture: bool, seconds: f32) {
     let tty = std::io::stdout().is_terminal();
     let (start, step) = (Instant::now(), Duration::from_secs_f32(1.0 / fps));
-    let (mut tracker, mut last, mut last_seen) = (Tracker::new(), Instant::now(), None::<(Features, f32)>);
+    let (mut session, mut last) = (Session::new(base), Instant::now());
     let mut drawn = false;
     let (mut cpu, mut cpu_at, mut cpu_pct, mut next) = (cpu_time(), Instant::now(), 0.0, Instant::now());
     while start.elapsed().as_secs_f32() < seconds {
-        let (f, size) = look(cam, det);
-        let dt = last.elapsed().as_secs_f32();
-        last = Instant::now();
-        let dev = f.map(|f| deviation(&f, &base));
-        if let (Some(f), Some(d)) = (f, dev) { last_seen = Some((f, d.slump)); }
-        let lost_down = last_seen.is_some_and(|(f, slump)| f.bottom > size.1 * 0.92 || slump > 0.8);
-        let state = tracker.update(dt, dev, lost_down);
+        let (f, size): (Option<Features>, _) = cam.frame(|fr| {
+            let dt = last.elapsed().as_secs_f32();
+            last = Instant::now();
+            (session.step(fr, dt), (fr.w as f32, fr.h as f32))
+        }).unwrap_or_else(|e| die(e));
+        let (state, smooth) = (session.tracker.state, session.tracker.smooth);
 
         if cpu_at.elapsed().as_secs_f32() > 3.0 {
             let now = cpu_time();
@@ -92,14 +101,14 @@ fn watch(cam: &mut Camera, det: &mut Detector, base: Baseline, fps: f32, picture
             (cpu, cpu_at) = (now, Instant::now());
         }
         let (name, colour) = state.label();
-        let detail = match (tracker.smooth, f) {
+        let detail = match (smooth, f) {
             (Some(s), Some(f)) => format!("slouch {:5.2}   tilt {:5.1}°   turned {:2.0}°", s.slump, s.lean * 12.0, f.yaw),
             _ => "no face visible".into(),
         };
         let stats = format!("RAM {:.1} MB   CPU {:.1}%", ram_mb(), cpu_pct);
         if picture && fits() {
             let up = if drawn { format!("\x1b[{}A\r", view::ROWS) } else { String::new() };
-            print!("{up}{}", view::draw(size, f.as_ref(), &base, state, tracker.smooth, &stats));
+            print!("{up}{}", view::draw(size, f.as_ref(), &base, state, smooth, &stats));
             let _ = std::io::stdout().flush();
             drawn = true;
         } else if tty { drawn = false; print!("\r\x1b[K\x1b[1;{colour}m{name}\x1b[0m  {detail}   |  {stats}"); let _ = std::io::stdout().flush(); }
@@ -139,6 +148,10 @@ fn detect_files(files: impl Iterator<Item = String>) {
 fn path() -> PathBuf {
     let dir = env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".config"));
     dir.join("jejeg/calibration")
+}
+
+fn data_dir() -> PathBuf {
+    env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".local/share")).join("jejeg")
 }
 
 fn save(b: &Baseline) {
