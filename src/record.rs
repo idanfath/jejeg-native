@@ -1,4 +1,4 @@
-use crate::{blink::{self, Blinks, Eyes}, camera::Camera, cpu_time, die, face::{Detector, Frame}, posture::{features, Baseline, Session, State}, ram_mb};
+use crate::{blink::{self, Blinks}, camera::Camera, cpu_time, die, face::{Detector, Frame}, posture::{features, Baseline, Session, State}, ram_mb};
 use std::{fs, io::{Read, Write}, os::unix::process::CommandExt, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::atomic::{AtomicBool, Ordering::Relaxed}, time::Instant};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -90,7 +90,7 @@ fn halve(d: &[u8], w: usize, h: usize) -> Vec<u8> {
     o
 }
 
-pub fn replay(video: &Path, fps: Option<f32>, half: bool, save: bool, eyes: Option<Eyes>) {
+pub fn replay(video: &Path, fps: Option<f32>, half: bool, save: bool, blinking: bool) {
     let times = fs::read_to_string(video.with_extension("times")).unwrap_or_else(|e| die(format!("{}: {e}", video.with_extension("times").display())));
     let mut lines = times.lines();
     let head: Vec<f32> = lines.next().unwrap_or("").split(' ').filter_map(|x| x.parse().ok()).collect();
@@ -118,8 +118,8 @@ pub fn replay(video: &Path, fps: Option<f32>, half: bool, save: bool, eyes: Opti
     }
     let b = base.unwrap_or_else(|| die("no usable face in the first 3 seconds"));
     let mut s = Session::new(Baseline { cy: b.cy * k, size: b.size * k, ..b });
-    let fps = if eyes.is_some() { Some(blink::FPS) } else { fps };
-    s.blinks = eyes.map(Blinks::new);
+    let fps = if blinking { Some(blink::FPS) } else { fps };
+    s.blinks = blinking.then(Blinks::new);
     let (mut out, mut cpu, mut next, mut last) = (Vec::new(), 0.0, 0.0, 0.0);
     for ms in lines {
         if let Err(e) = pipe.read_exact(&mut d) { die(format!("the video is shorter than its .times file: {e}")); }

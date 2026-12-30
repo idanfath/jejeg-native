@@ -61,7 +61,7 @@ pub fn draw(size: (f32, f32), f: Option<&Features>, base: &Baseline, state: Stat
     let s = smooth.unwrap_or(Deviation { slump: 0.0, lean: 0.0 });
     o += &bar("slouch", s.slump, "");
     o += &bar("tilt", s.lean.abs(), &format!("{:.0}°", (s.lean * 12.0).abs()));
-    o += &format!("{}\x1b[K\n", blinks.map_or("blinks off (--blink a or --blink b)".into(), blink_text));
+    o += &format!("{}\x1b[K\n", blinks.map_or("blinks off (--blink)".into(), blink_text));
     o += &match f {
         Some(f) => format!("{}\x1b[K\n", why(f, base)),
         None => "no face visible\x1b[K\n".into(),

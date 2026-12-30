@@ -24,7 +24,7 @@ and nothing is recorded unless you run `jejeg record`.
   --fps N            checks per second (default 5; with --line it depends on how much you move; 15 for record)
   --auto             replay: use the automatic pace of --line
   --half             replay: shrink the video to 320x240 first
-  --blink a|b        also count blinks. a: light, looks at the iris edges. b: detailed face model
+  --blink            also count blinks (uses more CPU and memory)
   --line             one line of numbers instead of the picture (lightest)
   --save             replay: make this run the new base
   --seconds N        stop after N seconds
@@ -35,18 +35,14 @@ fn die(e: impl std::fmt::Display) -> ! { eprintln!("jejeg: {e}"); exit(1) }
 fn main() {
     let (mut cmd, mut fps, mut line, mut save_base, mut seconds, mut device) = (String::new(), None, false, false, None, "/dev/video0".to_string());
     let (mut file, mut auto, mut half) = (None, false, false);
-    let mut eyes = None;
+    let mut blinking = false;
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         let mut num = || args.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or_else(|| die(format!("{a} needs a number")));
         match a.as_str() {
             "--fps" => fps = Some(num().clamp(0.2, 30.0)),
             "--line" => line = true,
-            "--blink" => eyes = Some(match args.next().as_deref() {
-                Some("a") => blink::Eyes::Edges,
-                Some("b") => blink::Eyes::Lids(Box::new(mesh::Eyelids::new())),
-                _ => die("--blink needs a or b"),
-            }),
+            "--blink" => blinking = true,
             "--auto" => auto = true,
             "--half" => half = true,
             "--save" => save_base = true,
@@ -59,7 +55,7 @@ fn main() {
         }
     }
     if cmd == "bench" { return bench(); }
-    if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), (!auto).then(|| fps.unwrap_or(5.0)), half, save_base, eyes); }
+    if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), (!auto).then(|| fps.unwrap_or(5.0)), half, save_base, blinking); }
 
     let saved = load();
     let mut cam = Camera::open(&device).unwrap_or_else(|e| die(e));
@@ -69,9 +65,9 @@ fn main() {
         let mut cam = Camera::open_continuous(&device).unwrap_or_else(|e| die(e));
         return record::record(&mut cam, &base, data_dir().join("recordings"), fps.unwrap_or(15.0), seconds.unwrap_or(180.0));
     }
-    if eyes.is_some() { drop(cam); cam = Camera::open_continuous(&device).unwrap_or_else(|e| die(e)); }
+    if blinking { drop(cam); cam = Camera::open_continuous(&device).unwrap_or_else(|e| die(e)); }
     let picture = !line && std::io::stdout().is_terminal();
-    watch(&mut cam, base, fps.or(picture.then_some(5.0)), picture, seconds.unwrap_or(f32::INFINITY), eyes);
+    watch(&mut cam, base, fps.or(picture.then_some(5.0)), picture, seconds.unwrap_or(f32::INFINITY), blinking);
 }
 
 fn calibrate(cam: &mut Camera) -> Baseline {
@@ -95,12 +91,11 @@ fn calibrate(cam: &mut Camera) -> Baseline {
     b
 }
 
-fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seconds: f32, eyes: Option<blink::Eyes>) {
+fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seconds: f32, blinking: bool) {
     let tty = std::io::stdout().is_terminal();
     let start = Instant::now();
     let (mut session, mut last) = (Session::new(base), Instant::now());
-    let blinking = eyes.is_some();
-    session.blinks = eyes.map(blink::Blinks::new);
+    session.blinks = blinking.then(blink::Blinks::new);
     let (mut drawn, mut due, mut shown, mut was_closed) = (false, 0.0, 0.0, false);
     let (mut cpu, mut cpu_at, mut cpu_pct, mut next) = (cpu_time(), Instant::now(), 0.0, Instant::now());
     while start.elapsed().as_secs_f32() < seconds {

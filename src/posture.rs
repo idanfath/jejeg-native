@@ -1,4 +1,4 @@
-use crate::{blink::{edges, Blinks, Eyes}, face::{Detector, Face, Frame}};
+use crate::{blink::Blinks, face::{Detector, Face, Frame}};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Features {
@@ -87,12 +87,10 @@ impl Session {
     pub fn step(&mut self, frame: &Frame, dt: f32) -> Option<Features> {
         self.since += dt;
         if let (Some(b), Some(last)) = (&mut self.blinks, self.last) {
-            if let Eyes::Lids(m) = &mut b.eyes {
-                if self.since < 0.19 && m.tracking() {
-                    let v = m.look(frame);
-                    b.update(dt, v.filter(|_| last.facing > 0.5));
-                    return self.last;
-                }
+            if self.since < 0.19 && b.lids.tracking() {
+                let v = b.lids.look(frame);
+                b.update(dt, v.filter(|_| last.facing > 0.5));
+                return self.last;
             }
         }
         let gap = std::mem::take(&mut self.since);
@@ -100,11 +98,7 @@ impl Session {
         let f = face.as_ref().and_then(features);
         self.last = f;
         if let Some(b) = &mut self.blinks {
-            let v = match (&mut b.eyes, &face, f) {
-                (Eyes::Edges, Some(g), Some(f)) => edges(frame, g, f.size),
-                (Eyes::Lids(m), Some(g), _) => { if !m.tracking() { m.start(g); } m.look(frame) }
-                _ => None,
-            };
+            let v = face.as_ref().and_then(|g| { if !b.lids.tracking() { b.lids.start(g); } b.lids.look(frame) });
             b.update(dt, v.filter(|_| f.is_some_and(|f| f.facing > 0.5)));
         }
         let dt = gap;

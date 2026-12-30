@@ -7,10 +7,8 @@ const BLOCKS: [(usize, usize); 16] = [
 ];
 const SPLIT: usize = 11;
 
-const PANEL: usize = 16;
-const PIXELS: usize = 4;
-
-pub(crate) struct Dense { w: Vec<[f32; PANEL]>, b: Vec<[f32; PANEL]>, n: usize, out: usize }
+pub(crate) struct Dense { w: Vec<f32>, b: Vec<f32>, n: usize, out: usize, panel: usize }
+pub const PIXELS: usize = 4;
 pub(crate) struct Depthwise { w: Vec<f32>, b: Vec<f32> }
 struct Block { dw: Depthwise, pw: Dense, stride: usize }
 pub struct Net { stem: Dense, blocks: Vec<Block>, heads: [Dense; 4], x: Map, y: Map, tmp: Map, mid: Map, out: (Vec<f32>, Vec<f32>) }
@@ -34,34 +32,109 @@ impl Reader {
     pub fn depthwise(&mut self, ch: usize) -> Depthwise { Depthwise { w: self.take(9 * ch), b: self.take(ch) } }
     pub fn dense(&mut self, n: usize, out: usize) -> Dense {
         let (w, b) = (self.take(out * n), self.take(out));
-        let panels = out.div_ceil(PANEL);
-        let mut d = Dense { w: vec![[0.0; PANEL]; panels * n], b: vec![[0.0; PANEL]; panels], n, out };
-        for o in 0..out {
-            d.b[o / PANEL][o % PANEL] = b[o];
-            for i in 0..n { d.w[o / PANEL * n + i][o % PANEL] = w[o * n + i]; }
-        }
+        let p = if out <= 8 { 8 } else { 16 };
+        let mut d = Dense { w: vec![0.0; out.div_ceil(p) * p * n], b: vec![0.0; out.next_multiple_of(p)], n, out, panel: p };
+        d.b[..out].copy_from_slice(&b);
+        for o in 0..out { for i in 0..n { d.w[(o / p * n + i) * p + o % p] = w[o * n + i]; } }
         d
     }
 }
 
+#[inline(always)]
+fn kernel<const P: usize>(x: &[f32], n: usize, w: &[f32], b: &[f32]) -> [[f32; P]; PIXELS] {
+    assert!(x.len() == n * PIXELS && w.len() == n * P && b.len() == P);
+    #[cfg(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma"))]
+    // SAFETY: the lengths are checked above and P is 8 or 16.
+    unsafe {
+        use std::arch::x86_64::*;
+        let mut a = [[_mm256_loadu_ps(b.as_ptr()), _mm256_loadu_ps(b.as_ptr().add(P - 8))]; PIXELS];
+        for i in 0..n {
+            let w = w.as_ptr().add(i * P);
+            let (w0, w1) = (_mm256_loadu_ps(w), _mm256_loadu_ps(w.add(P - 8)));
+            for (p, a) in a.iter_mut().enumerate() {
+                let v = _mm256_broadcast_ss(&*x.as_ptr().add(p * n + i));
+                a[0] = _mm256_fmadd_ps(v, w0, a[0]);
+                if P > 8 { a[1] = _mm256_fmadd_ps(v, w1, a[1]); }
+            }
+        }
+        let mut out = [[0.0; P]; PIXELS];
+        for (o, a) in out.iter_mut().zip(a) {
+            _mm256_storeu_ps(o.as_mut_ptr(), a[0]);
+            if P > 8 { _mm256_storeu_ps(o.as_mut_ptr().add(8), a[1]); }
+        }
+        out
+    }
+    #[cfg(not(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")))]
+    kernel_portable(x, n, w, b)
+}
+
+#[allow(dead_code)]
+fn kernel_portable<const P: usize>(x: &[f32], n: usize, w: &[f32], b: &[f32]) -> [[f32; P]; PIXELS] {
+    let mut a = [[0.0; P]; PIXELS];
+    for (a, x) in a.iter_mut().zip(x.chunks_exact(n)) {
+        a.copy_from_slice(b);
+        for (x, w) in x.iter().zip(w.chunks_exact(P)) { for i in 0..P { a[i] = x.mul_add(w[i], a[i]); } }
+    }
+    a
+}
+
 impl Dense {
     pub fn run(&self, x: &[f32], d: &mut Vec<f32>) {
+        d.resize(x.len() / self.n * self.out, 0.0);
+        self.each(x, d, |d, a| d.copy_from_slice(a));
+    }
+
+    pub fn run_prelu(&self, x: &[f32], d: &mut [f32], slope: &[f32], add: bool) {
+        if self.panel == 8 { self.prelu::<8>(x, d, slope, add) } else { self.prelu::<16>(x, d, slope, add) }
+    }
+
+    fn prelu<const P: usize>(&self, x: &[f32], d: &mut [f32], slope: &[f32], add: bool) {
         let (n, out) = (self.n, self.out);
-        d.resize(x.len() / n * out, 0.0);
+        assert!(out % P == 0 && slope.len() == out);
         for (x, d) in x.chunks_exact(n * PIXELS).zip(d.chunks_exact_mut(out * PIXELS)) {
-            let (x0, r) = x.split_at(n);
-            let (x1, r) = r.split_at(n);
-            let (x2, x3) = r.split_at(n);
-            for (p, (w, b)) in self.w.chunks_exact(n).zip(&self.b).enumerate() {
-                let mut a = [*b; PIXELS];
-                for ((((w, x0), x1), x2), x3) in w.iter().zip(x0).zip(x1).zip(x2).zip(x3) {
-                    for (a, x) in a.iter_mut().zip([x0, x1, x2, x3]) {
-                        for i in 0..PANEL { a[i] = x.mul_add(w[i], a[i]); }
+            for (p, ((w, b), s)) in self.w.chunks_exact(n * P).zip(self.b.chunks_exact(P)).zip(slope.chunks_exact(P)).enumerate() {
+                let a = kernel::<P>(x, n, w, b);
+                for (a, d) in a.iter().zip(d.chunks_exact_mut(out)) {
+                    let d = &mut d[p * P..][..P];
+                    for i in 0..P {
+                        let v = if add { d[i] + a[i] } else { a[i] };
+                        d[i] = v.max(0.0) + v.min(0.0) * s[i];
                     }
                 }
-                let (at, len) = (p * PANEL, PANEL.min(out - p * PANEL));
-                for (a, d) in a.iter().zip(d.chunks_exact_mut(out)) { d[at..at + len].copy_from_slice(&a[..len]); }
             }
+        }
+    }
+
+    fn each(&self, x: &[f32], d: &mut [f32], put: impl Fn(&mut [f32], &[f32])) {
+        if self.panel == 8 { self.panels::<8>(x, d, put) } else { self.panels::<16>(x, d, put) }
+    }
+
+    fn panels<const P: usize>(&self, x: &[f32], d: &mut [f32], put: impl Fn(&mut [f32], &[f32])) {
+        let (n, out) = (self.n, self.out);
+        for (x, d) in x.chunks_exact(n * PIXELS).zip(d.chunks_exact_mut(out * PIXELS)) {
+            for (p, (w, b)) in self.w.chunks_exact(n * P).zip(self.b.chunks_exact(P)).enumerate() {
+                let (at, len) = (p * P, P.min(out - p * P));
+                let a = kernel::<P>(x, n, w, b);
+                for (a, d) in a.iter().zip(d.chunks_exact_mut(out)) { put(&mut d[at..at + len], &a[..len]); }
+            }
+        }
+    }
+}
+
+pub(crate) fn depthwise_row(rows: [&[f32]; 3], l: &Depthwise, out: &mut [f32]) {
+    let ch = l.b.len();
+    let side = out.len() / ch;
+    assert!(ch % 8 == 0 && rows.iter().all(|r| r.len() == (side + 2) * ch));
+    let w: [&[f32]; 9] = std::array::from_fn(|k| &l.w[k * ch..][..ch]);
+    for (x, out) in out.chunks_exact_mut(ch).enumerate() {
+        let v: [&[f32]; 9] = std::array::from_fn(|k| &rows[k / 3][(x + k % 3) * ch..][..ch]);
+        for c in (0..ch).step_by(8) {
+            let mut a: [f32; 8] = l.b[c..c + 8].try_into().unwrap();
+            for k in 0..9 {
+                let (v, w): (&[f32; 8], &[f32; 8]) = (v[k][c..c + 8].try_into().unwrap(), w[k][c..c + 8].try_into().unwrap());
+                for i in 0..8 { a[i] = v[i].mul_add(w[i], a[i]); }
+            }
+            out[c..c + 8].copy_from_slice(&a);
         }
     }
 }
@@ -152,6 +225,14 @@ impl Net {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portable_kernel_agrees() {
+        let v = |n: usize, k: u32| (0..n as u32).map(|i| ((i * 37 + k) % 101) as f32 / 50.0 - 1.0).collect::<Vec<f32>>();
+        let (x, w, b) = (v(4 * 20, 1), v(20 * 16, 2), v(16, 3));
+        assert_eq!(super::kernel::<16>(&x, 20, &w, &b), super::kernel_portable::<16>(&x, 20, &w, &b));
+        assert_eq!(super::kernel::<8>(&x, 20, &w[..160], &b[..8]), super::kernel_portable::<8>(&x, 20, &w[..160], &b[..8]));
+    }
+
     #[test]
     fn matches_reference_runtime() {
         let rgb: Vec<f32> = include_bytes!("../tests/data/face128.rgb").iter().map(|&v| v as f32 / 127.5 - 1.0).collect();
