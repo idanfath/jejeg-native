@@ -4,7 +4,7 @@ pub const FPS: f32 = 15.0;
 
 pub struct Blinks {
     pub on: bool,
-    pub lids: Eyelids, level: Option<f32>, closed_at: Option<f32>, clock: f32, watched: f32, pub times: Vec<f32>, pub open: Option<f32>,
+    pub lids: Eyelids, level: Option<f32>, closed_at: Option<f32>, clock: f32, pub watched: f32, pub times: Vec<f32>, pub open: Option<f32>,
 }
 
 impl Blinks {

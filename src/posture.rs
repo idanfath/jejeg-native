@@ -76,13 +76,13 @@ impl Tracker {
     }
 }
 
-pub struct Session { pub det: Detector, pub base: Baseline, pub tracker: Tracker, last_seen: Option<(Features, f32)>, busy: f32, pub blinks: Option<Blinks>, since: f32, last: Option<Features> }
+pub struct Session { pub det: Detector, pub base: Baseline, pub tracker: Tracker, last_seen: Option<(Features, f32)>, busy: f32, pub blinks: Option<Blinks>, pub sensitivity: f32, since: f32, last: Option<Features> }
 
 const BUSY_STEP: f32 = 0.5;
 const CALM_STEP: f32 = 2.0;
 
 impl Session {
-    pub fn new(base: Baseline) -> Self { Session { det: Detector::new(), base, tracker: Tracker::new(), last_seen: None, busy: 3.0, blinks: None, since: 0.0, last: None } }
+    pub fn new(base: Baseline) -> Self { Session { det: Detector::new(), base, tracker: Tracker::new(), last_seen: None, busy: 3.0, blinks: None, sensitivity: 1.0, since: 0.0, last: None } }
 
     pub fn step(&mut self, frame: &Frame, dt: f32) -> Option<Features> {
         self.since += dt;
@@ -102,7 +102,8 @@ impl Session {
             b.update(dt, v.filter(|_| f.is_some_and(|f| f.facing > 0.5)));
         }
         let dt = gap;
-        let dev = f.map(|f| deviation(&f, &self.base));
+        let k = self.sensitivity;
+        let dev = f.map(|f| { let d = deviation(&f, &self.base); Deviation { slump: d.slump * k, lean: d.lean * k } });
         if let (Some(f), Some(d)) = (f, dev) { self.last_seen = Some((f, d.slump)); }
         let lost_down = self.last_seen.is_some_and(|(f, slump)| f.bottom > frame.h as f32 * 0.92 || slump > 0.8);
         let (was, before) = (self.tracker.state, self.tracker.smooth);

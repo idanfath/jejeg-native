@@ -60,7 +60,7 @@ pub fn draw(size: (f32, f32), f: Option<&Features>, base: &Baseline, state: Stat
     }
     let s = smooth.unwrap_or(Deviation { slump: 0.0, lean: 0.0 });
     o += &bar("slouch", s.slump, "");
-    o += &bar("tilt", s.lean.abs(), &format!("{:.0}°", (s.lean * 12.0).abs()));
+    o += &if f.is_some_and(|f| f.facing < 0.5) { "tilt    can't be judged from the side\x1b[K\n".into() } else { bar("tilt", s.lean.abs(), &format!("{:.0}°", (s.lean * 12.0).abs())) };
     o += &format!("{}\x1b[K\n", blinks.map_or("blinks off (--blink)".into(), blink_text));
     o += &match f {
         Some(f) => format!("{}\x1b[K\n", why(f, base)),
@@ -97,6 +97,8 @@ mod tests {
         let s = draw((640.0, 480.0), Some(&f), &b, State::Slouch, Some(d), None, "stats");
         println!("{s}");
         assert_eq!(s.lines().count(), ROWS);
+        let side = draw((640.0, 480.0), Some(&Features { facing: 0.0, ..f }), &b, State::Slouch, Some(d), None, "stats");
+        assert!(side.lines().count() == ROWS && side.contains("from the side"));
         assert!(s.contains("head lower, closer, looking down, tilted"));
         draw((640.0, 480.0), Some(&Features { cy: 9000.0, cx: -900.0, ..f }), &b, State::Slouch, None, None, "");
         assert_eq!(draw((640.0, 480.0), None, &b, State::Away, None, None, "").lines().count(), ROWS);

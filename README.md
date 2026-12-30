@@ -4,14 +4,15 @@ Watches your posture through the webcam, from the terminal. Linux only for now. 
 recorded unless you run `jejeg record`.
 
     cargo build --release
-    ./target/release/jejeg              # calibrates the first time, then watches
-    ./target/release/jejeg calibrate    # redo the calibration
-    ./target/release/jejeg --line       # one line of numbers, lightest
-    ./target/release/jejeg --blink      # also count blinks
-    ./target/release/jejeg --sample 60/300   # count blinks 1 minute out of every 5, much lighter
-    ./target/release/jejeg bench        # speed and memory, no camera
+    ./target/release/jejeg run          # in the background: a dot in the top bar, reminders as notifications
+    ./target/release/jejeg              # live picture in the terminal (add --blink to count blinks)
+    ./target/release/jejeg help         # everything else
 
-Calibration is saved in `~/.config/jejeg/calibration`.
+In the background it reminds you to sit up after 30 seconds of slouching or tilting (again every 5 minutes), to rest
+your eyes every 20 minutes, and, if blink counting is on, to blink more. The webcam is off while paused or while the
+screen is locked. `jejeg autostart on` starts it at login.
+
+Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily statistics in `~/.local/share/jejeg/days`.
 
 - `src/net.rs`: BlazeFace (MediaPipe's small face detector, Apache 2.0), hand-written, no ML library
 - `src/face.rs`: frame to face points, zooming in on the last known face
@@ -19,6 +20,9 @@ Calibration is saved in `~/.config/jejeg/calibration`.
 - `src/blink.rs`: blink counting
 - `src/posture.rs`: slouch and tilt rules from JejegApp, face only
 - `src/view.rs`: the terminal picture (needs 48x26)
+- `src/tray.rs`: background mode, tray icon, notifications, screen lock
+- `src/remind.rs`, `src/stats.rs`, `src/config.rs`: reminder rules, daily totals, settings and webcams
+- `src/watcher.rs`: camera + detection + pace, shared by the terminal and the tray
 - `src/record.rs`: record and replay
 - `src/camera.rs`: V4L2 webcam
 ## Did an optimization break something?

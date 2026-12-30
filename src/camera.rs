@@ -36,7 +36,7 @@ impl Camera {
         let fd = unsafe { libc::open(c.as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
         if fd < 0 { return Err(format!("can't open {path}: {}", io::Error::last_os_error())); }
         let mut cam = Camera { fd, w: 0, h: 0, stride: 0, bufs: Vec::new(), continuous: false, queued: 0 };
-        let busy = |what: &str, e: io::Error| if e.raw_os_error() == Some(libc::EBUSY) { format!("{path} is in use by another app") } else { format!("{path}: {what}: {e}") };
+        let busy = |what: &str, e: io::Error| if e.raw_os_error() == Some(libc::EBUSY) { format!("{path} is in use by another app (if it is Jejeg in the tray, pause it first)") } else { format!("{path}: {what}: {e}") };
 
         let mut fmt = [0u32; 52];
         fmt[0] = CAPTURE; fmt[2] = 640; fmt[3] = 480; fmt[4] = YUYV; fmt[5] = 1;
