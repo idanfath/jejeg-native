@@ -1,0 +1,149 @@
+use crate::{die, posture::Baseline};
+use std::{env, fs, path::PathBuf};
+
+fn home(var: &str, fallback: &str) -> PathBuf {
+    env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(fallback))
+}
+pub fn config_dir() -> PathBuf { home("XDG_CONFIG_HOME", ".config").join("jejeg") }
+pub fn data_dir() -> PathBuf { home("XDG_DATA_HOME", ".local/share").join("jejeg") }
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Blink { Off, On, Sample(f32, f32) }
+
+impl Blink {
+    pub fn parse(v: &str) -> Option<Blink> {
+        match v {
+            "off" => Some(Blink::Off),
+            "on" => Some(Blink::On),
+            _ => { let (a, b) = v.split_once('/')?; let (a, b) = (a.parse().ok()?, b.parse().ok()?); (a > 0.0 && a < b).then_some(Blink::Sample(a, b)) }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32 }
+
+const DEFAULT: &str = "\
+# Jejeg settings. Quit Jejeg from the tray and start it again to apply changes.
+
+# webcam name from `jejeg cameras`; empty = the first one
+camera =
+# higher = reminds sooner; 0.75 relaxed, 1 normal, 1.35 strict
+sensitivity = 1
+# seconds of slouching or tilting before a reminder
+slouch_after = 30
+# every 20 minutes: look 6 m away for 20 seconds (on / off)
+twenty = on
+# count blinks: off, on, or 60/300 for 60 of every 300 seconds (lighter)
+blink = off
+# remind when blinking less often than this per minute
+blink_min = 8
+";
+
+impl Config {
+    fn parse(text: &str) -> (Config, Vec<String>) {
+        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0 };
+        let mut bad = Vec::new();
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let (k, v) = line.split_once('=').map_or((line, ""), |(k, v)| (k.trim(), v.trim()));
+            let num = |lo: f32, hi: f32| v.parse::<f32>().ok().filter(|x| (lo..=hi).contains(x));
+            let ok = match k {
+                "camera" => { c.camera = v.into(); true }
+                "sensitivity" => num(0.2, 5.0).map(|x| c.sensitivity = x).is_some(),
+                "slouch_after" => num(1.0, 3600.0).map(|x| c.slouch_after = x).is_some(),
+                "blink_min" => num(1.0, 60.0).map(|x| c.blink_min = x).is_some(),
+                "twenty" => match v { "on" => { c.twenty = true; true } "off" => { c.twenty = false; true } _ => false },
+                "blink" => Blink::parse(v).map(|x| c.blink = x).is_some(),
+                _ => false,
+            };
+            if !ok { bad.push(line.to_string()); }
+        }
+        (c, bad)
+    }
+
+    pub fn path() -> PathBuf { config_dir().join("config") }
+
+    pub fn load() -> (Config, Vec<String>) {
+        let p = Self::path();
+        if !p.exists() { let _ = fs::create_dir_all(config_dir()).and_then(|_| fs::write(&p, DEFAULT)); }
+        Self::parse(&fs::read_to_string(&p).unwrap_or_default())
+    }
+
+    pub fn set_camera(name: &str) -> std::io::Result<()> {
+        Self::load();
+        let text = fs::read_to_string(Self::path())?;
+        let mut lines: Vec<String> = text.lines().filter(|l| l.split('=').next().unwrap().trim() != "camera").map(String::from).collect();
+        let at = lines.iter().position(|l| l.contains("webcam name")).map_or(0, |i| i + 1);
+        lines.insert(at, format!("camera = {name}"));
+        fs::write(Self::path(), lines.join("\n") + "\n")
+    }
+}
+
+pub struct Webcam { pub name: String, pub path: String }
+
+pub fn webcams() -> Vec<Webcam> {
+    let mut v: Vec<(u32, String)> = fs::read_dir("/sys/class/video4linux").into_iter().flatten().flatten().filter_map(|e| {
+        let read = |f: &str| fs::read_to_string(e.path().join(f)).ok().map(|s| s.trim().to_string());
+        if read("index")? != "0" { return None; }
+        Some((e.file_name().to_str()?.strip_prefix("video")?.parse().ok()?, read("name")?))
+    }).collect();
+    v.sort();
+    let mut out: Vec<Webcam> = Vec::new();
+    for (n, name) in v {
+        let same = out.iter().filter(|w| w.name == name || w.name.starts_with(&format!("{name} #"))).count();
+        out.push(Webcam { name: if same > 0 { format!("{name} #{}", same + 1) } else { name }, path: format!("/dev/video{n}") });
+    }
+    out
+}
+
+pub fn pick_webcam(device: Option<&str>, name: &str) -> Result<Webcam, String> {
+    let all = webcams();
+    if let Some(d) = device { return Ok(all.into_iter().find(|w| w.path == d).unwrap_or(Webcam { name: d.into(), path: d.into() })); }
+    if name.is_empty() { return all.into_iter().next().ok_or("no webcam found".into()); }
+    all.into_iter().find(|w| w.name == name).ok_or(format!("the webcam \"{name}\" isn't connected"))
+}
+
+fn calibration(cam: &Webcam) -> PathBuf {
+    let slug: String = cam.name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    config_dir().join(format!("calibration-{slug}"))
+}
+
+pub fn save_calibration(cam: &Webcam, b: &Baseline) {
+    let r = fs::create_dir_all(config_dir()).and_then(|_| fs::write(calibration(cam), format!("2 {} {} {} {}\n", b.cy, b.size, b.nose_drop, b.roll)));
+    if let Err(e) = r { eprintln!("calibration not saved: {e}"); }
+}
+
+pub fn load_calibration(cam: &Webcam) -> Option<Baseline> {
+    let old = config_dir().join("calibration");
+    if old.exists() && !calibration(cam).exists() && webcams().len() == 1 { let _ = fs::rename(&old, calibration(cam)); }
+    let v: Vec<f32> = fs::read_to_string(calibration(cam)).ok()?.split_whitespace().map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    match v[..] { [2.0, cy, size, nose_drop, roll] if size > 0.0 => Some(Baseline { cy, size, nose_drop, roll }), _ => None }
+}
+
+pub fn autostart(arg: Option<String>) {
+    let p = home("XDG_CONFIG_HOME", ".config").join("autostart/jejeg.desktop");
+    match arg.as_deref() {
+        Some("on") => {
+            let exe = env::current_exe().unwrap_or_else(|e| die(e));
+            let text = format!("[Desktop Entry]\nType=Application\nName=Jejeg\nComment=Posture reminders\nExec=\"{}\" run\n", exe.display());
+            fs::create_dir_all(p.parent().unwrap()).and_then(|_| fs::write(&p, text)).unwrap_or_else(|e| die(e));
+            println!("Jejeg will start when you log in ({})", p.display());
+        }
+        Some("off") => { if p.exists() { fs::remove_file(&p).unwrap_or_else(|e| die(e)); } println!("Jejeg won't start when you log in"); }
+        _ => println!("start at login: {}\nchange it with: jejeg autostart on|off", if p.exists() { "on" } else { "off" }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn default_file_is_valid_and_mistakes_are_reported() {
+        let (c, bad) = Config::parse(DEFAULT);
+        assert!(bad.is_empty() && c.camera.is_empty() && c.twenty && c.blink == Blink::Off && c.slouch_after == 30.0);
+        let (c, bad) = Config::parse("camera = HD Webcam: HD = x\nblink=60/300\nsensitivity = lots\ntwenty = off\nnope = 1");
+        assert_eq!((c.camera.as_str(), c.blink, c.sensitivity, c.twenty), ("HD Webcam: HD = x", Blink::Sample(60.0, 300.0), 1.0, false));
+        assert_eq!(bad, ["sensitivity = lots", "nope = 1"]);
+        assert_eq!(Blink::parse("300/60"), None);
+    }
+}
