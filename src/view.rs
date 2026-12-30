@@ -72,7 +72,7 @@ pub fn draw(size: (f32, f32), f: Option<&Features>, base: &Baseline, state: Stat
 
 pub fn blink_text(b: &Blinks) -> String {
     let rate = b.rate().map_or("measuring".into(), |r| format!("{r:.0} per minute"));
-    let now = match b.open { None => "\x1b[90mcan't see the eyes\x1b[0m", Some(_) if b.closed() => "\x1b[1;36mCLOSED\x1b[0m", _ => "open" };
+    let now = match b.open { _ if !b.on => "resting", None => "\x1b[90mcan't see the eyes\x1b[0m", Some(_) if b.closed() => "\x1b[1;36mCLOSED\x1b[0m", _ => "open" };
     format!("blinks {:<4} {rate:14} {now}", b.times.len())
 }
 

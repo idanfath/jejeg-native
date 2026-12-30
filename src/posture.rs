@@ -86,7 +86,7 @@ impl Session {
 
     pub fn step(&mut self, frame: &Frame, dt: f32) -> Option<Features> {
         self.since += dt;
-        if let (Some(b), Some(last)) = (&mut self.blinks, self.last) {
+        if let (Some(b), Some(last)) = (self.blinks.as_mut().filter(|b| b.on), self.last) {
             if self.since < 0.19 && b.lids.tracking() {
                 let v = b.lids.look(frame);
                 b.update(dt, v.filter(|_| last.facing > 0.5));
@@ -97,7 +97,7 @@ impl Session {
         let face = self.det.detect(frame);
         let f = face.as_ref().and_then(features);
         self.last = f;
-        if let Some(b) = &mut self.blinks {
+        if let Some(b) = self.blinks.as_mut().filter(|b| b.on) {
             let v = face.as_ref().and_then(|g| { if !b.lids.tracking() { b.lids.start(g); } b.lids.look(frame) });
             b.update(dt, v.filter(|_| f.is_some_and(|f| f.facing > 0.5)));
         }

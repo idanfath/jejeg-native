@@ -8,6 +8,7 @@ recorded unless you run `jejeg record`.
     ./target/release/jejeg calibrate    # redo the calibration
     ./target/release/jejeg --line       # one line of numbers, lightest
     ./target/release/jejeg --blink      # also count blinks
+    ./target/release/jejeg --sample 60/300   # count blinks 1 minute out of every 5, much lighter
     ./target/release/jejeg bench        # speed and memory, no camera
 
 Calibration is saved in `~/.config/jejeg/calibration`.

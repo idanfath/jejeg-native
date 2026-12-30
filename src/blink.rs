@@ -2,10 +2,15 @@ use crate::mesh::Eyelids;
 
 pub const FPS: f32 = 15.0;
 
-pub struct Blinks { pub lids: Eyelids, level: Option<f32>, closed_at: Option<f32>, clock: f32, watched: f32, pub times: Vec<f32>, pub open: Option<f32> }
+pub struct Blinks {
+    pub on: bool,
+    pub lids: Eyelids, level: Option<f32>, closed_at: Option<f32>, clock: f32, watched: f32, pub times: Vec<f32>, pub open: Option<f32>,
+}
 
 impl Blinks {
-    pub fn new() -> Self { Blinks { lids: Eyelids::new(), level: None, closed_at: None, clock: 0.0, watched: 0.0, times: Vec::new(), open: None } }
+    pub fn new() -> Self { Blinks { on: true, lids: Eyelids::new(), level: None, closed_at: None, clock: 0.0, watched: 0.0, times: Vec::new(), open: None } }
+
+    pub fn set(&mut self, on: bool) { if on != self.on { self.on = on; self.lids.lose(); self.closed_at = None; self.open = None; } }
 
     pub fn closed(&self) -> bool { self.closed_at.is_some() }
 

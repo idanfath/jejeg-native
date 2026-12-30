@@ -107,6 +107,8 @@ impl Eyelids {
     pub fn new() -> Self { Eyelids { net: Net::new(), crop: None } }
     pub fn tracking(&self) -> bool { self.crop.is_some() }
 
+    pub fn lose(&mut self) { self.crop = None; }
+
     pub fn start(&mut self, f: &Face) {
         let (dx, dy) = (f.k[1][0] - f.k[0][0], f.k[1][1] - f.k[0][1]);
         let r = dx.hypot(dy).max(1.0);

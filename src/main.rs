@@ -25,6 +25,7 @@ and nothing is recorded unless you run `jejeg record`.
   --auto             replay: use the automatic pace of --line
   --half             replay: shrink the video to 320x240 first
   --blink            also count blinks (uses more CPU and memory)
+  --sample ON/EVERY  count blinks for ON of every EVERY seconds, e.g. 60/300 (much lighter)
   --line             one line of numbers instead of the picture (lightest)
   --save             replay: make this run the new base
   --seconds N        stop after N seconds
@@ -35,7 +36,7 @@ fn die(e: impl std::fmt::Display) -> ! { eprintln!("jejeg: {e}"); exit(1) }
 fn main() {
     let (mut cmd, mut fps, mut line, mut save_base, mut seconds, mut device) = (String::new(), None, false, false, None, "/dev/video0".to_string());
     let (mut file, mut auto, mut half) = (None, false, false);
-    let mut blinking = false;
+    let (mut blinking, mut sample) = (false, None);
     let mut args = env::args().skip(1);
     while let Some(a) = args.next() {
         let mut num = || args.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or_else(|| die(format!("{a} needs a number")));
@@ -43,6 +44,11 @@ fn main() {
             "--fps" => fps = Some(num().clamp(0.2, 30.0)),
             "--line" => line = true,
             "--blink" => blinking = true,
+            "--sample" => {
+                let v = args.next().and_then(|v| { let (a, b) = v.split_once('/')?; Some((a.parse::<f32>().ok()?, b.parse::<f32>().ok()?)) });
+                sample = Some(v.filter(|(on, every)| *on > 0.0 && on < every).unwrap_or_else(|| die("--sample needs seconds, like 60/300")));
+                blinking = true;
+            }
             "--auto" => auto = true,
             "--half" => half = true,
             "--save" => save_base = true,
@@ -67,7 +73,7 @@ fn main() {
     }
     if blinking { drop(cam); cam = Camera::open_continuous(&device).unwrap_or_else(|e| die(e)); }
     let picture = !line && std::io::stdout().is_terminal();
-    watch(&mut cam, base, fps.or(picture.then_some(5.0)), picture, seconds.unwrap_or(f32::INFINITY), blinking);
+    watch(&mut cam, base, fps.or(picture.then_some(5.0)), picture, seconds.unwrap_or(f32::INFINITY), blinking, sample);
 }
 
 fn calibrate(cam: &mut Camera) -> Baseline {
@@ -91,7 +97,7 @@ fn calibrate(cam: &mut Camera) -> Baseline {
     b
 }
 
-fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seconds: f32, blinking: bool) {
+fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seconds: f32, blinking: bool, sample: Option<(f32, f32)>) {
     let tty = std::io::stdout().is_terminal();
     let start = Instant::now();
     let (mut session, mut last) = (Session::new(base), Instant::now());
@@ -99,6 +105,8 @@ fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seco
     let (mut drawn, mut due, mut shown, mut was_closed) = (false, 0.0, 0.0, false);
     let (mut cpu, mut cpu_at, mut cpu_pct, mut next) = (cpu_time(), Instant::now(), 0.0, Instant::now());
     while start.elapsed().as_secs_f32() < seconds {
+        let blinking = blinking && sample.is_none_or(|(on, every)| start.elapsed().as_secs_f32() % every < on);
+        if let Some(b) = &mut session.blinks { b.set(blinking); cam.set_continuous(blinking).unwrap_or_else(|e| die(e)); }
         let seen = cam.frame(|fr| {
             let t = start.elapsed().as_secs_f32();
             if blinking { if t < due - 0.01 { return None; } due = (due + 1.0 / blink::FPS).max(t); }
@@ -134,7 +142,7 @@ fn watch(cam: &mut Camera, base: Baseline, fps: Option<f32>, picture: bool, seco
         } else if tty { drawn = false; print!("\r\x1b[K\x1b[1;{colour}m{name}\x1b[0m  {detail}   |  {stats}"); let _ = std::io::stdout().flush(); }
         else { println!("{name}  {detail}   |  {stats}"); }
 
-        if blinking { continue; }
+        if blinking { next = Instant::now(); continue; }
         let step = Duration::from_secs_f32(fps.map_or_else(|| session.pause(), |f| 1.0 / f));
         next = (next + step).max(Instant::now());
         sleep(next.saturating_duration_since(Instant::now()));
