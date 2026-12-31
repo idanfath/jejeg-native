@@ -16,6 +16,8 @@ down, tilt and it drifts sideways. Stay there too long and you get a reminder.
 - The picture never leaves your computer. The webcam is off while paused or locked
 - English and Indonesian, light and dark
 
+Seen from the side, tilt is not judged and blinks are not counted.
+
 | Slouching | Summary |
 | --- | --- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/slouch-dark.png"><img src="docs/slouch-light.png" alt="The word Slouching in red, the bubble past the dotted ring"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/summary-dark.png"><img src="docs/summary-light.png" alt="Today by the minute and the last seven days"></picture> |
@@ -60,7 +62,7 @@ jejeg help       # everything else
 
 ## More
 
-- [Development](docs/development.md): source files, tests
+- [Development](docs/development.md): build, structure, tests
 - [JejegApp](https://jejeg.zidanbox.com): the version for the browser
 - Made with [Slint](https://slint.dev). Face models from MediaPipe (Apache 2.0), font Archivo (OFL)
 - [MIT](LICENSE)
