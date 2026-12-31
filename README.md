@@ -23,7 +23,7 @@ Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily sta
 - `src/mesh.rs`: MediaPipe's face landmark model (Apache 2.0), hand-written, for `--blink`
 - `src/blink.rs`: blink counting
 - `src/posture.rs`: slouch and tilt rules from JejegApp, face only
-- `src/tui.rs`: the terminal screen, hand-written, no library
+- `src/tui.rs`: the terminal screen (keys and mouse), hand-written, no library
 - `src/link.rs`: the local socket between the screen and the background process, and starting it
 - `src/text.rs`: the text of the screen and the notifications, for a later translation
 - `src/view.rs`: the outline picture of `jejeg --picture` (needs 48x26), for testing

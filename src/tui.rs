@@ -155,6 +155,9 @@ fn settings(l: Look, rows: &[Row], at: usize, note: &str) -> Vec<String> {
     o
 }
 
+#[derive(PartialEq, Debug)]
+enum Click { Nothing, Key(char), Setting(usize, Option<usize>) }
+
 struct Ui { look: Look, s: Option<Status>, page: usize, rows: Vec<Row>, at: usize, week: Week, note: String }
 
 impl Ui {
@@ -181,10 +184,34 @@ impl Ui {
         };
         o.extend(body);
         o.resize(h.saturating_sub(1), String::new());
+        o.push(grey(&self.keys().join("   ")));
+        o
+    }
+
+    fn keys(&self) -> Vec<&'static str> {
         let pause = if self.s.as_ref().is_some_and(|s| s.label == text::PAUSED) { "p resume" } else { "p pause" };
         let keys: &[&str] = match self.page { 0 => &[pause, "c calibrate"], 2 => &["↑↓ choose", "←→ change"], _ => &[] };
-        o.push(grey(&[keys, &["q close", "Q stop Jejeg"]].concat().join("   ")));
-        o
+        [keys, &["q close", "Q stop Jejeg"]].concat()
+    }
+
+    fn click(&self, x: usize, y: usize, h: usize) -> Click {
+        let find = |mut at: usize, gap: usize, labels: &[String]| labels.iter().position(|t| { let n = t.chars().count(); let hit = (at..at + n).contains(&x); at += n + gap; hit });
+        if y == 0 {
+            let start = if self.look.min { 8 } else { 10 };
+            let pages: Vec<String> = text::PAGES.iter().map(|p| format!("0 {p}")).collect();
+            return find(start, 3, &pages).map_or(Click::Nothing, |i| Click::Key((b'1' + i as u8) as char));
+        }
+        if y + 1 == h {
+            let keys: Vec<String> = self.keys().iter().map(|k| k.to_string()).collect();
+            return match find(0, 3, &keys).and_then(|i| keys[i].chars().next()) { Some(c) if c.is_ascii() => Click::Key(c), _ => Click::Nothing };
+        }
+        match self.rows.get(y.wrapping_sub(2)) {
+            Some(r) if self.page == 2 => {
+                let choices: Vec<String> = r.choices.iter().map(|(t, _)| format!(" {t} ")).collect();
+                Click::Setting(y - 2, find(18, 0, &choices))
+            }
+            _ => Click::Nothing,
+        }
     }
 
     fn refresh(&mut self) {
@@ -196,9 +223,13 @@ impl Ui {
 
     fn change(&mut self, by: isize, bg: &UnixStream) {
         let r = &self.rows[self.at];
-        let n = r.choices.len() as isize;
-        if n < 2 { return; }
-        let v = &r.choices[(r.at as isize + by).rem_euclid(n) as usize].1;
+        self.choose((r.at as isize + by).rem_euclid(r.choices.len() as isize) as usize, bg);
+    }
+
+    fn choose(&mut self, i: usize, bg: &UnixStream) {
+        let r = &self.rows[self.at];
+        if i == r.at { return; }
+        let v = &r.choices[i].1;
         let done = if r.key == LOGIN { config::start_at_login(v == "on") } else { Config::set(r.key, v) };
         self.note = done.err().map_or(String::new(), |e| format!("not saved: {e}"));
         link::send(bg, "reload");
@@ -222,7 +253,7 @@ impl Term {
             libc::tcsetattr(0, libc::TCSAFLUSH, &raw);
             for s in [libc::SIGTERM, libc::SIGHUP] { libc::signal(s, on_leave as extern "C" fn(i32) as libc::sighandler_t); }
             libc::signal(libc::SIGWINCH, on_resize as extern "C" fn(i32) as libc::sighandler_t);
-            put("\x1b[?1049h\x1b[?25l\x1b[?7l");
+            put("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?1000h\x1b[?1006h");
             let hook = std::panic::take_hook();
             std::panic::set_hook(Box::new(move |p| { drop(Term(old)); hook(p); }));
             Term(old)
@@ -253,7 +284,7 @@ fn light(answer: &str) -> bool {
 
 impl Drop for Term {
     fn drop(&mut self) {
-        put("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
+        put("\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?7h\x1b[?25h\x1b[?1049l");
         unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &self.0); }
     }
 }
@@ -263,7 +294,7 @@ fn pollfd(fd: i32) -> libc::pollfd { libc::pollfd { fd, events: libc::POLLIN, re
 fn ready(p: &mut [libc::pollfd], ms: i32) -> bool { unsafe { libc::poll(p.as_mut_ptr(), p.len() as _, ms) > 0 } }
 
 #[derive(PartialEq, Debug)]
-enum Key { Char(char), Up, Down, Left, Right }
+enum Key { Char(char), Up, Down, Left, Right, Click(usize, usize) }
 
 fn keys(b: &[u8]) -> Vec<Key> {
     let (mut o, mut i) = (Vec::new(), 0);
@@ -271,6 +302,10 @@ fn keys(b: &[u8]) -> Vec<Key> {
         if b[i] == 27 && matches!(b.get(i + 1), Some(b'[' | b'O')) {
             let end = (i + 2..b.len()).find(|&j| b[j] >= 0x40).unwrap_or(b.len() - 1);
             if end == i + 2 { o.extend(match b[end] { b'A' => Some(Key::Up), b'B' => Some(Key::Down), b'C' => Some(Key::Right), b'D' => Some(Key::Left), _ => None }); }
+            else if b[i + 2] == b'<' && b[end] == b'M' {
+                let v: Vec<usize> = String::from_utf8_lossy(&b[i + 3..end]).split(';').filter_map(|n| n.parse().ok()).collect();
+                o.extend(match v[..] { [0, x, y] if x > 0 && y > 0 => Some(Key::Click(x - 1, y - 1)), [64, ..] => Some(Key::Up), [65, ..] => Some(Key::Down), _ => None });
+            }
             i = end + 1;
         } else { o.push(Key::Char(b[i] as char)); i += 1; }
     }
@@ -325,7 +360,14 @@ pub fn run(first: Option<&str>) {
         if p[0].revents == 0 { continue; }
         let n = std::io::stdin().lock().read(&mut b).unwrap_or(0);
         if n == 0 { break End::Close; }
-        for k in keys(&b[..n]) {
+        for mut k in keys(&b[..n]) {
+            if let Key::Click(x, y) = k {
+                match ui.click(x, y, h) {
+                    Click::Nothing => continue,
+                    Click::Key(c) => k = Key::Char(c),
+                    Click::Setting(row, choice) => { ui.at = row; ui.note.clear(); if let Some(i) = choice { ui.choose(i, &bg); } continue; }
+                }
+            }
             match k {
                 Key::Char('q' | '\x03') => break 'main End::Close,
                 Key::Char('Q') => break 'main End::Stop,
@@ -394,7 +436,31 @@ mod tests {
     }
 
     #[test]
+    fn clicks_land_on_what_is_drawn() {
+        for min in [false, true] {
+            for page in 0..3 {
+                let u = ui(min, page, status(0.1, false));
+                let lines: Vec<String> = u.draw(80, 24).iter().map(|l| bare(l)).collect();
+                let click = |t: &str, y: usize| { let at = lines[y].find(t).unwrap_or_else(|| panic!("{t} not in {}", lines[y])); u.click(lines[y][..at].chars().count(), y, 24) };
+                assert_eq!((click("1 Monitor", 0), click("3 Settings", 0)), (Click::Key('1'), Click::Key('3')));
+                assert_eq!((click("q close", 23), click("Q stop", 23), u.click(79, 23, 24), u.click(0, 0, 24)), (Click::Key('q'), Click::Key('Q'), Click::Nothing, Click::Nothing));
+                if page == 0 { assert_eq!((click("c cal", 23), u.click(5, 4, 24)), (Click::Key('c'), Click::Nothing)); }
+                if page < 2 { continue; }
+                assert_eq!((click("↑↓", 23), click("Theme", 2)), (Click::Nothing, Click::Setting(0, None)));
+                for (i, r) in u.rows.iter().enumerate() {
+                    for (j, (t, _)) in r.choices.iter().enumerate() {
+                        let from = lines[i + 2].char_indices().nth(18).unwrap().0;
+                        let at = 18 + lines[i + 2][from..].find(t.as_str()).unwrap();
+                        assert_eq!(u.click(at, i + 2, 24), Click::Setting(i, Some(j)), "{} {t}", r.name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn keys_and_terminal_answers() {
+        assert_eq!(keys(b"\x1b[<0;12;3M\x1b[<0;12;3m\x1b[<65;1;1Mq"), [Key::Click(11, 2), Key::Down, Key::Char('q')]);
         assert_eq!(keys(b"q\x1b[A\x1bOB\x1b[1;5C\x1b[3~\x1b3"), [Key::Char('q'), Key::Up, Key::Down, Key::Char('\x1b'), Key::Char('3')]);
         assert!(light("\x1b]11;rgb:ffff/ffff/dddd\x07\x1b[?62c") && !light("\x1b]11;rgb:1e/1e/1e\x1b\\") && !light("\x1b[?6c"));
     }
