@@ -1,10 +1,10 @@
 use crate::{
-    blink::{self, Blinks},
     camera::Camera,
     config::Blink,
-    face::Frame,
+    posture::blink::{self, Blinks},
     posture::{features, Baseline, Features, Session},
     text::Text,
+    vision::face::Frame,
 };
 use std::{
     thread::sleep,
@@ -130,7 +130,7 @@ pub fn calibrate(
     text: &Text,
     mut show: impl FnMut(f32, bool, bool, &Frame),
 ) -> Result<Baseline, String> {
-    let (mut cam, mut det) = (Camera::open(path)?, crate::face::Detector::new());
+    let (mut cam, mut det) = (Camera::open(path)?, crate::vision::face::Detector::new());
     let (start, mut samples) = (Instant::now(), Vec::new());
     loop {
         let t = start.elapsed().as_secs_f32();

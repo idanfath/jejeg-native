@@ -1,8 +1,13 @@
 use config::{Blink, Config};
-use face::Detector;
+
 use jejeg::{
-    camera, config, cpu_time, die, face, install, link, net, posture, ram_mb, record, stats, text,
-    tray, tui, view, watcher,
+    camera::{self, record, replay},
+    config, cpu_time, die, install, link, posture, ram_mb, stats, text, tray, tui, view,
+    vision::{
+        face::{self, Detector},
+        net,
+    },
+    watcher,
 };
 use posture::{features, Baseline};
 use std::{
@@ -135,7 +140,7 @@ fn main() {
         return bench();
     }
     if cmd == "replay" {
-        return record::replay(
+        return replay::replay(
             &file.unwrap_or_else(|| die("replay needs a recording (.mkv)")),
             (!auto).then(|| fps.unwrap_or(5.0)),
             half,

@@ -1,4 +1,4 @@
-use crate::net::{Net, ANCHORS, SIZE};
+use crate::vision::net::{Net, ANCHORS, SIZE};
 
 pub struct Frame<'a> {
     pub w: usize,

@@ -1,7 +1,9 @@
+pub mod blink;
+
 use crate::{
-    blink::Blinks,
-    face::{Detector, Face, Frame},
+    posture::blink::Blinks,
     text::Text,
+    vision::face::{Detector, Face, Frame},
 };
 
 #[derive(Clone, Copy, Debug)]

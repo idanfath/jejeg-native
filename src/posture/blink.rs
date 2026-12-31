@@ -1,4 +1,4 @@
-use crate::mesh::Eyelids;
+use crate::vision::mesh::Eyelids;
 
 pub const FPS: f32 = 15.0;
 

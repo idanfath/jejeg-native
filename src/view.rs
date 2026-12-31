@@ -1,4 +1,4 @@
-use crate::blink::Blinks;
+use crate::posture::blink::Blinks;
 use crate::posture::{deviation, Baseline, Deviation, Features, State};
 
 pub const COLS: usize = 48;

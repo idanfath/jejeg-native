@@ -1,9 +1,9 @@
 use crate::{
-    face::{rgb, Face, Frame},
-    net::{depthwise_row, Dense, Depthwise, Reader, PIXELS},
+    vision::face::{rgb, Face, Frame},
+    vision::net::{depthwise_row, Dense, Depthwise, Reader, PIXELS},
 };
 
-static WEIGHTS: &[u8] = include_bytes!("../model/facemesh.f16");
+static WEIGHTS: &[u8] = include_bytes!("../../model/facemesh.f16");
 const SIZE: usize = 256;
 const STAGES: [usize; 7] = [16, 32, 64, 128, 128, 128, 128];
 const POINTS: usize = 20;
@@ -320,11 +320,11 @@ fn sample(f: &Frame, c: Crop, row: usize, out: &mut [f32]) {
 mod tests {
     #[test]
     fn matches_reference_runtime() {
-        let rgb: Vec<f32> = include_bytes!("../tests/data/face256.rgb")
+        let rgb: Vec<f32> = include_bytes!("../../tests/data/face256.rgb")
             .iter()
             .map(|&v| v as f32 / 255.0)
             .collect();
-        let want: Vec<f32> = include_bytes!("../tests/data/face256.out")
+        let want: Vec<f32> = include_bytes!("../../tests/data/face256.out")
             .chunks_exact(4)
             .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
             .collect();

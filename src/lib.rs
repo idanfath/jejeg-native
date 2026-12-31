@@ -1,13 +1,8 @@
-pub mod blink;
 pub mod camera;
 pub mod config;
-pub mod face;
 pub mod install;
 pub mod link;
-pub mod mesh;
-pub mod net;
 pub mod posture;
-pub mod record;
 pub mod remind;
 pub mod settings;
 pub mod sound;
@@ -16,6 +11,7 @@ pub mod text;
 pub mod tray;
 pub mod tui;
 pub mod view;
+pub mod vision;
 pub mod watcher;
 
 pub fn die(e: impl std::fmt::Display) -> ! {

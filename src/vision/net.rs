@@ -1,4 +1,4 @@
-static WEIGHTS: &[u8] = include_bytes!("../model/blazeface.f16");
+static WEIGHTS: &[u8] = include_bytes!("../../model/blazeface.f16");
 pub const SIZE: usize = 128;
 pub const ANCHORS: usize = 896;
 const BLOCKS: [(usize, usize); 16] = [
@@ -423,11 +423,11 @@ mod tests {
 
     #[test]
     fn matches_reference_runtime() {
-        let rgb: Vec<f32> = include_bytes!("../tests/data/face128.rgb")
+        let rgb: Vec<f32> = include_bytes!("../../tests/data/face128.rgb")
             .iter()
             .map(|&v| v as f32 / 127.5 - 1.0)
             .collect();
-        let want: Vec<f32> = include_bytes!("../tests/data/face128.out")
+        let want: Vec<f32> = include_bytes!("../../tests/data/face128.out")
             .chunks_exact(4)
             .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
             .collect();
