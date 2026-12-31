@@ -14,7 +14,18 @@ To release, raise `version` in `Cargo.toml` and push a tag like `v0.1.1`. GitHub
 - `app/`: the window, a separate program
 - `model/`: weights of the face models
 - `tools/`: Python scripts that create `model/` and `tests/data/`, only needed when a model changes
+- `tests/`: tests of the finished programs
 - `packaging/`: the `.deb` and `.tar.gz`
+
+## Tests
+
+```sh
+tests/run.sh                  # everything Jejeg should do
+tests/run.sh compare v0.1.0   # same detection, look, sounds and speed as v0.1.0
+```
+
+They run the real programs with a fake webcam on a hidden screen, so your webcam, desktop and settings are left alone.
+Needs `uv`, `gcc`, `ffmpeg`, `dbus-daemon`, `Xvfb`, `xdotool`, `xprop` and ImageMagick.
 
 ## Comparing detection between versions
 
