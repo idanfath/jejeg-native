@@ -9,6 +9,7 @@ const HELP: &str = "jejeg: watches your posture through the webcam. Nothing is s
 and nothing is recorded unless you run `jejeg record`.
 
   jejeg              open the screen: live posture, summary and settings
+  jejeg window       the same in a window
   jejeg run          watch in the background only: tray icon and reminders
   jejeg stop         stop watching
   jejeg calibrate    sit straight for 8 seconds; this becomes your straight position
@@ -64,6 +65,7 @@ fn main() {
             "stop" => return println!("{}", if link::stop() { Config::load().0.text().stopped } else { "Jejeg isn't running." }),
             "install" => return install::install(),
             "uninstall" => return install::uninstall(),
+            "window" => return if !link::open_window(None) { die("the window (jejeg-app) isn't installed next to this program") },
             "stats" => return stats::print(),
             "autostart" => return config::autostart(args.next()),
             "cameras" => return cameras(args.next()),
@@ -92,7 +94,7 @@ fn main() {
         Some(b) if cmd != "calibrate" => b,
         _ => {
             println!("Sit up straight and look at the screen.");
-            let b = watcher::calibrate(&webcam.path, &text::EN, |left, measuring, face| {
+            let b = watcher::calibrate(&webcam.path, &text::EN, |left, measuring, face, _| {
                 print!("\r\x1b[K{} {:.0}{}", if measuring { "hold still" } else { "starting in" }, left.ceil(), if face { "" } else { "   (no face visible)" });
                 let _ = std::io::stdout().flush();
             });

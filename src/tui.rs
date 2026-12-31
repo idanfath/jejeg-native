@@ -1,4 +1,4 @@
-use crate::{config::{self, Blink, Config}, die, link::{self, Kind, Status}, sound, stats, text::{self, Text}};
+use crate::{config::{self, Config}, die, link::{self, Kind, Status}, settings::{self, rows, Row}, stats, text::{self, Text}};
 use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::net::UnixStream}, sync::atomic::{AtomicBool, Ordering}, time::Instant};
 
 type Ink = (u32, u8);
@@ -135,39 +135,6 @@ fn summary(l: Look, week: &Week, line: &[u8], w: usize) -> Vec<String> {
     o
 }
 
-struct Row { name: &'static str, key: &'static str, help: &'static str, choices: Vec<(String, String)>, at: usize }
-
-fn rows(c: &Config, webcams: &[String], login: bool) -> Vec<Row> {
-    let t = c.text();
-    let row = |(name, help): (&'static str, &'static str), key, choices: &[(&str, &str)], now: String| {
-        let mut choices: Vec<(String, String)> = choices.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
-        let at = choices.iter().position(|(_, v)| *v == now).unwrap_or_else(|| { choices.insert(0, (if key == "slouch_after" { format!("{now} {}", t.second) } else { now.clone() }, now)); 0 });
-        Row { name, key, help, choices, at }
-    };
-    let on = |b: bool| if b { "on" } else { "off" }.to_string();
-    let either: &[(&str, &str)] = &[(t.on, "on"), (t.off, "off")];
-    let (s15, s30) = (format!("15 {}", t.second), format!("30 {}", t.second));
-    let sounds: Vec<(&str, &str)> = t.sounds.into_iter().zip(sound::NAMES).collect();
-    let [relaxed, normal, strict] = t.sensitivities;
-    let cams: Vec<(&str, &str)> = webcams.iter().map(|w| (w.split(": ").next().filter(|s| webcams.iter().filter(|o| o.starts_with(*s)).count() == 1).unwrap_or(w), w.as_str())).collect();
-    let cam = if c.camera.is_empty() { webcams.first().cloned().unwrap_or_else(|| t.no_webcam.into()) } else { c.camera.clone() };
-    let blink = match c.blink { Blink::Off => "off".into(), Blink::On => "on".into(), Blink::Sample(a, b) => format!("{a}/{b}") };
-    vec![
-        row(t.s_theme, "theme", &[("Jejeg", "jejeg"), (t.minimalist, "minimalist")], if c.minimalist { "minimalist" } else { "jejeg" }.into()),
-        row(t.s_language, "language", &[("English", "en"), ("Indonesia", "id")], if c.indonesian { "id" } else { "en" }.into()),
-        row(t.s_webcam, "camera", &cams, cam),
-        row(t.s_sensitivity, "sensitivity", &[(relaxed, "0.75"), (normal, "1"), (strict, "1.35")], c.sensitivity.to_string()),
-        row(t.s_after, "slouch_after", &[(&s15, "15"), (&s30, "30"), (t.one_minute, "60")], c.slouch_after.to_string()),
-        row(t.s_blink, "blink", &[(t.off, "off"), (t.sampled, "60/300"), (t.always, "on")], blink),
-        row(t.s_breaks, "twenty", either, on(c.twenty)),
-        row(t.s_dnd, "dnd", either, on(c.dnd)),
-        row(t.s_sound, "sound", &sounds, c.sound.into()),
-        row(t.s_tray, "tray", either, on(c.tray)),
-        row(t.s_login, LOGIN, either, on(login)),
-    ]
-}
-const LOGIN: &str = "login";
-
 fn settings(l: Look, rows: &[Row], at: usize, note: &str) -> Vec<String> {
     let mut o: Vec<String> = rows.iter().enumerate().map(|(i, r)| {
         let here = i == at;
@@ -285,10 +252,7 @@ impl Ui {
     fn choose(&mut self, i: usize, bg: &UnixStream) {
         let r = &self.rows[self.at];
         if i == r.at { return; }
-        let v = &r.choices[i].1;
-        let done = if r.key == LOGIN { config::start_at_login(v == "on") } else { Config::set(r.key, v) };
-        self.note = done.err().map_or(String::new(), |e| format!("{}: {e}", self.look.t.not_saved));
-        if r.key == "sound" { sound::play(sound::NAMES[i]); }
+        self.note = settings::choose(r, i).err().map_or(String::new(), |e| format!("{}: {e}", self.look.t.not_saved));
         link::send(bg, "reload");
         self.refresh();
     }

@@ -1,4 +1,4 @@
-use crate::{config::{self, Config}, die, link::{self, Cmd, Kind, Status}, posture::{slouch_reason, State}, remind::{Reminder, Reminders}, sound, stats::{Day, Stats}, text::Text, watcher::{calibrate, Look, Watcher}};
+use crate::{config::{self, Config}, die, link::{self, Cmd, Kind, Status}, posture::{slouch_reason, State}, remind::{Reminder, Reminders}, sound, stats::{Day, Stats}, text::Text, watcher::{self, calibrate, Look, Watcher}};
 use ksni::{blocking::{Handle, TrayMethods}, menu::StandardItem, MenuItem};
 use std::{collections::HashMap, io::Write, os::unix::net::UnixStream, sync::mpsc::{channel, RecvTimeoutError, Sender}, thread, time::{Duration, Instant}};
 use futures_util::StreamExt;
@@ -10,10 +10,13 @@ impl ksni::Tray for Icon {
     fn id(&self) -> String { "jejeg".into() }
     fn title(&self) -> String { format!("Jejeg: {}", self.state) }
     fn icon_pixmap(&self) -> Vec<ksni::Icon> { vec![picture(self.kind, self.min)] }
+    fn activate(&mut self, _: i32, _: i32, token: Option<String>) { link::open_window(token); }
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let info = |label: String| StandardItem { label, enabled: false, ..Default::default() }.into();
         let item = |label: &str, cmd: fn() -> Cmd| StandardItem { label: label.into(), activate: Box::new(move |t: &mut Self, _| { let _ = t.tx.send(cmd()); }), ..Default::default() }.into();
+        let open = StandardItem { label: self.t.open.into(), activate: Box::new(|_: &mut Self, _| { link::open_window(None); }), visible: link::window_program().is_some(), ..Default::default() }.into();
         vec![
+            open,
             info(self.state.clone()),
             info(format!("{}: {}", self.t.today, self.today)),
             MenuItem::Separator,
@@ -84,7 +87,9 @@ async fn watch_lock(tx: Sender<Cmd>) -> zbus::Result<()> {
     Ok(())
 }
 
-struct Out { tray: Handle<Icon>, min: bool, t: &'static Text, shown: (String, String, bool, bool, &'static str), viewers: Vec<UnixStream>, pushed: Instant }
+struct Viewer { id: usize, to: UnixStream, picture: bool, window: bool }
+
+struct Out { tray: Handle<Icon>, min: bool, t: &'static Text, shown: (String, String, bool, bool, &'static str), viewers: Vec<Viewer>, pushed: Instant }
 
 impl Out {
     fn show(&mut self, s: &Status, paused: bool) {
@@ -102,7 +107,14 @@ impl Out {
         if self.viewers.is_empty() { return; }
         self.pushed = Instant::now();
         let line = s.line();
-        self.viewers.retain_mut(|v| v.write_all(line.as_bytes()).is_ok());
+        self.viewers.retain_mut(|v| v.to.write_all(line.as_bytes()).is_ok());
+    }
+    fn wants_picture(&self) -> bool { self.viewers.iter().any(|v| v.picture) }
+    fn picture(&mut self, rgb: &[u8], marks: Option<[f32; 3]>) {
+        let [x, y, base] = marks.unwrap_or([-1.0; 3]);
+        let mut line = format!("P {x:.3} {y:.3} {base:.3}\n").into_bytes();
+        line.extend(rgb);
+        self.viewers.retain_mut(|v| !v.picture || v.to.write_all(&line).is_ok());
     }
 }
 
@@ -157,11 +169,20 @@ pub fn run() {
             now = plain(Kind::Paused, if paused { t.paused } else { t.locked }, t.webcam_off, &stats.day);
             out.show(&now, paused);
         }
-        let fps = (!out.viewers.is_empty()).then_some(5.0);
+        let fps = if out.wants_picture() { Some(15.0) } else { (!out.viewers.is_empty()).then_some(5.0) };
+        if let Some(w) = &mut watcher { w.show = out.wants_picture(); }
         let wait = if idle { Duration::MAX } else { watcher.as_ref().map_or(retry, |w| w.pause(fps)) };
         let cmd = if idle { rx.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { rx.recv_timeout(wait) };
         match cmd {
-            Ok(Cmd::Viewer(v)) => { out.viewers.push(v); out.push(&now); continue; }
+            Ok(Cmd::Viewer(id, to)) => { out.viewers.push(Viewer { id, to, picture: false, window: false }); out.push(&now); continue; }
+            Ok(Cmd::Picture(id, on)) => { for v in out.viewers.iter_mut().filter(|v| v.id == id) { v.picture = on; } continue; }
+            Ok(Cmd::Window(id, pid)) => {
+                for v in &mut out.viewers { v.window |= v.id == id; }
+                let line = format!("W {pid}\n");
+                out.viewers.retain_mut(|v| !v.window || v.to.write_all(line.as_bytes()).is_ok());
+                continue;
+            }
+            Ok(Cmd::Closed) => { notes.show("tray", t.n_tray.0, t.n_tray.1); continue; }
             Ok(Cmd::Pause) => { paused = !paused; retry = Duration::ZERO; continue; }
             Ok(Cmd::Locked(l)) => { locked = l; retry = Duration::ZERO; continue; }
             Ok(Cmd::Reload) => {
@@ -182,9 +203,10 @@ pub fn run() {
                 let watched = !out.viewers.is_empty();
                 if !watched { notes.show("calibrate", t.n_get_ready.0, t.n_get_ready.1); }
                 let done = config::pick_webcam(None, &cfg.camera, t).and_then(|c| {
-                    let b = calibrate(&c.path, t, |left, measuring, face| {
+                    let b = calibrate(&c.path, t, |left, measuring, face, frame| {
                         let why = if !face { t.no_face } else if measuring { t.hold_still } else { t.get_ready };
                         let why = format!("{why}, {:.0}", left.ceil());
+                        if out.wants_picture() { out.picture(&watcher::picture(frame), None); }
                         out.show(&plain(Kind::Other, t.calibrating, &why, &stats.day), false);
                     })?;
                     config::save_calibration(&c, &b);
@@ -228,6 +250,10 @@ pub fn run() {
             Ok(None) => continue,
             Err(e) => { eprintln!("{e}"); now = plain(Kind::Other, t.no_picture, &e, &stats.day); out.show(&now, paused); watcher = None; continue; }
         };
+        if let Some(p) = &look.picture {
+            let (w_, h) = look.size;
+            out.picture(p, look.f.as_ref().map(|f| [1.0 - f.cx / w_, f.cy / h, w.session.base.cy / h]));
+        }
         let dt = look.dt.min(5.0);
         let state = w.session.tracker.state;
         held = (state, if state == held.0 { held.1 + dt } else { 0.0 });

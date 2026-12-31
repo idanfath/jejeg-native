@@ -1,7 +1,24 @@
 use crate::{die, stats::Day};
 use std::{env, fs, io::{self, BufRead, BufReader, Write}, os::unix::{net::{UnixListener, UnixStream}, process::CommandExt}, path::PathBuf, process::{Command, Stdio}, sync::mpsc::Sender, thread, time::Duration};
 
-pub enum Cmd { Pause, Locked(bool), Calibrate, Quit, Reload, Viewer(UnixStream) }
+pub enum Cmd { Pause, Locked(bool), Calibrate, Quit, Reload, Viewer(usize, UnixStream),
+    Picture(usize, bool),
+    Window(usize, u32),
+    Closed,
+}
+
+pub fn window_program() -> Option<PathBuf> { crate::config::program().ok().map(|p| p.with_file_name("jejeg-app")).filter(|p| p.exists()) }
+
+pub fn open_window(token: Option<String>) -> bool {
+    let Some(p) = window_program() else { return false };
+    let mut c = Command::new(p);
+    c.current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Some(t) = token { c.env("XDG_ACTIVATION_TOKEN", t); }
+    unsafe { c.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }); }
+    let Ok(mut child) = c.spawn() else { return false };
+    thread::spawn(move || child.wait());
+    true
+}
 
 pub fn dir() -> PathBuf { env::var_os("XDG_RUNTIME_DIR").map_or_else(|| format!("/run/user/{}", unsafe { libc::getuid() }).into(), PathBuf::from) }
 fn socket() -> PathBuf { dir().join("jejeg.sock") }
@@ -38,12 +55,14 @@ impl Status {
 pub fn serve(tx: Sender<Cmd>) -> io::Result<()> {
     let _ = fs::remove_file(socket());
     let l = UnixListener::bind(socket())?;
-    thread::spawn(move || for s in l.incoming().flatten() {
+    thread::spawn(move || for (id, s) in l.incoming().flatten().enumerate() {
         let (Ok(copy), tx) = (s.try_clone(), tx.clone()) else { continue };
         let _ = s.set_write_timeout(Some(Duration::from_millis(50)));
-        if tx.send(Cmd::Viewer(s)).is_err() { return; }
+        if tx.send(Cmd::Viewer(id, s)).is_err() { return; }
         thread::spawn(move || for l in BufReader::new(copy).lines().map_while(Result::ok) {
-            let c = match l.as_str() { "pause" => Cmd::Pause, "calibrate" => Cmd::Calibrate, "reload" => Cmd::Reload, "quit" => Cmd::Quit, _ => continue };
+            let c = match l.as_str() { "pause" => Cmd::Pause, "calibrate" => Cmd::Calibrate, "reload" => Cmd::Reload, "quit" => Cmd::Quit, "closed" => Cmd::Closed,
+                "picture on" => Cmd::Picture(id, true), "picture off" => Cmd::Picture(id, false),
+                l => match l.strip_prefix("window ").and_then(|n| n.parse().ok()) { Some(n) => Cmd::Window(id, n), None => continue } };
             if tx.send(c).is_err() { return; }
         });
     });

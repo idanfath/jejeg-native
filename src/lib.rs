@@ -9,6 +9,7 @@ pub mod net;
 pub mod posture;
 pub mod record;
 pub mod remind;
+pub mod settings;
 pub mod sound;
 pub mod stats;
 pub mod text;

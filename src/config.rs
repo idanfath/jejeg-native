@@ -1,6 +1,8 @@
 use crate::{die, posture::Baseline, sound, text::{self, Text}};
 use std::{env, fs, path::PathBuf};
 
+pub const COLOURS: [&str; 3] = ["system", "light", "dark"];
+
 pub fn home(var: &str, fallback: &str) -> PathBuf {
     Some(var).filter(|v| !v.is_empty()).and_then(env::var_os).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(fallback))
 }
@@ -21,7 +23,7 @@ impl Blink {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32, pub minimalist: bool, pub indonesian: bool, pub dnd: bool, pub sound: &'static str, pub tray: bool }
+pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32, pub minimalist: bool, pub indonesian: bool, pub dnd: bool, pub sound: &'static str, pub colours: usize, pub titlebar: bool, pub tray: bool }
 
 const DEFAULT: &str = "\
 # Jejeg settings. Easiest to change in `jejeg`, page 3. After changing them here, stop Jejeg and start it again.
@@ -46,6 +48,10 @@ language = auto
 dnd = off
 # sound with every reminder: off, knock, bell, marimba or glass
 sound = bell
+# window: system, light or dark
+colours = system
+# window: buttons and pages in one bar (on), or the title bar of your desktop (off)
+titlebar = on
 # keep watching from the tray after the terminal screen is closed (on / off)
 tray = on
 ";
@@ -54,7 +60,7 @@ impl Config {
     pub fn text(&self) -> &'static Text { if self.indonesian { &text::ID } else { &text::EN } }
 
     pub fn parse(text: &str) -> (Config, Vec<String>) {
-        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0, minimalist: false, indonesian: text::system_is_indonesian(), dnd: false, sound: "bell", tray: true };
+        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0, minimalist: false, indonesian: text::system_is_indonesian(), dnd: false, sound: "bell", colours: 0, titlebar: true, tray: true };
         let mut bad = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (k, v) = line.split_once('=').map_or((line, ""), |(k, v)| (k.trim(), v.trim()));
@@ -68,6 +74,8 @@ impl Config {
                 "twenty" => on.map(|x| c.twenty = x).is_some(),
                 "tray" => on.map(|x| c.tray = x).is_some(),
                 "dnd" => on.map(|x| c.dnd = x).is_some(),
+                "titlebar" => on.map(|x| c.titlebar = x).is_some(),
+                "colours" => COLOURS.iter().position(|n| *n == v).map(|n| c.colours = n).is_some(),
                 "sound" => sound::NAMES.iter().find(|n| **n == v).map(|n| c.sound = n).is_some(),
                 "language" => match v { "en" => { c.indonesian = false; true } "id" => { c.indonesian = true; true } "auto" => { c.indonesian = text::system_is_indonesian(); true } _ => false },
                 "theme" => match v { "jejeg" => { c.minimalist = false; true } "minimalist" => { c.minimalist = true; true } _ => false },
