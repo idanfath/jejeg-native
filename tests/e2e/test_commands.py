@@ -140,6 +140,18 @@ def test_install_update_and_uninstall(world):
     assert not world.background() and world.settings.exists()
 
 
+def test_installed_icon_is_newer_than_the_icon_cache(world):
+    theme = world.home / ".local/share/icons/hicolor"
+    theme.mkdir(parents=True)
+    cache = theme / "icon-theme.cache"
+    cache.touch()
+    yesterday = time.time() - 86400
+    for path in (cache, theme):
+        os.utime(path, (yesterday, yesterday))
+    world.run("install")
+    assert theme.stat().st_mtime > cache.stat().st_mtime
+
+
 def test_install_without_the_window_opens_the_terminal(world):
     (world.programs / "jejeg-app").unlink()
     world.run("install")

@@ -8,6 +8,7 @@ use crate::{
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 struct Files {
@@ -34,6 +35,11 @@ fn put(p: &Path, write: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     fs::rename(&new, p)
 }
 
+fn make_desktop_reread_icons(icon: &Path) -> io::Result<()> {
+    let theme = icon.ancestors().nth(3).unwrap();
+    fs::File::open(theme)?.set_modified(SystemTime::now())
+}
+
 pub fn install() {
     let (f, me) = (files(), folders::program().unwrap_or_else(|e| die(e)));
     let window = link::window_program();
@@ -51,6 +57,7 @@ pub fn install() {
             put(&f.window, |p| fs::copy(w, p).map(drop))?;
         }
         put(&f.icon, |p| fs::write(p, include_str!("icon.svg")))?;
+        make_desktop_reread_icons(&f.icon)?;
         put(&f.entry, |p| fs::write(p, &entry))?;
         if login::is_on() {
             login::start(&f.program)?;
