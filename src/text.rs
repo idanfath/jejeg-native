@@ -329,6 +329,8 @@ pub static ID: Text = Text {
 };
 
 pub fn system_is_indonesian() -> bool {
-    let set = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
+    let set = ["LC_ALL", "LC_MESSAGES", "LANG"]
+        .iter()
+        .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()));
     set.is_some_and(|v| v == "id" || v.starts_with("id_"))
 }

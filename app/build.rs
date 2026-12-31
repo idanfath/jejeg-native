@@ -1,1 +1,3 @@
-fn main() { slint_build::compile("ui/window.slint").unwrap(); }
+fn main() {
+    slint_build::compile("ui/window.slint").unwrap();
+}
