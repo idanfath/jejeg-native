@@ -31,6 +31,13 @@ fn dress(ui: &App, c: &Config) {
     ui.set_upright_name(big(t.upright_today));
     ui.set_break_name(big(t.next_break));
     ui.set_calibrate_text(t.calibrate.into());
+    ui.set_pause_texts(list(vec![t.pause.into(), t.resume.into()]));
+    ui.set_camera_texts(list([t.show_camera, if c.minimalist { t.hide_camera } else { t.show_level }].map(SharedString::from).into()));
+    if ui.get_state().is_empty() {
+        ui.set_state(t.starting.into());
+        ui.set_pause_text(t.pause.into());
+        for set in [App::set_slouch_note, App::set_tilt_note, App::set_blinks, App::set_upright, App::set_break] { set(ui, dash().into()); }
+    }
     ui.set_camera_off(t.webcam_off.into());
     ui.set_camera_legend(t.camera_legend.into());
     camera_text(ui, c);
@@ -117,7 +124,7 @@ fn show(ui: &App, s: &Status) {
     ui.set_slump(slump * k);
     ui.set_lean(lean * k);
     ui.set_slouch_note(if s.dev.is_none() { dash() } else { if slump > 1.0 { t.past_limit } else { t.ok }.to_string() }.into());
-    ui.set_tilt_note(if s.dev.is_none() { dash() } else if s.side { t.no_tilt.to_string() } else { format!("{:.0}°", lean.abs() * 12.0) }.into());
+    ui.set_tilt_note(if s.dev.is_none() || s.side { dash() } else { format!("{:.0}°", lean.abs() * 12.0) }.into());
     ui.set_blinks(s.blinks.as_str().into());
     ui.set_upright(percent(&s.day).map_or_else(dash, |p| format!("{p:.0}%")).into());
     ui.set_break(s.rest.map_or_else(dash, |r| format!("{}:{:02}", r as u32 / 60, r as u32 % 60)).into());
