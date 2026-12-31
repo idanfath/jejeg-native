@@ -4,7 +4,7 @@ use jejeg::{
     settings::config::Config,
 };
 use slint::Image;
-use std::{io::Read, time::Instant};
+use std::time::Instant;
 
 pub fn show(ui: &App, s: &Status) {
     let new = Config::load().0;

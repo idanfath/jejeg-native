@@ -1,10 +1,18 @@
-import sys, numpy as np
+import sys
+
+import numpy as np
 from PIL import Image, ImageOps
-from ai_edge_litert.interpreter import Interpreter
-x = np.asarray(ImageOps.pad(Image.open(sys.argv[2]).convert('RGB'), (128, 128)))
-x.tofile(sys.argv[3] + '/face128.rgb')
-i = Interpreter(sys.argv[1]); i.allocate_tensors()
-i.set_tensor(i.get_input_details()[0]['index'], (x.astype('f4') / 127.5 - 1)[None]); i.invoke()
-o = {tuple(d['shape']): i.get_tensor(d['index']) for d in i.get_output_details()}
-np.concatenate([o[1, 896, 1].ravel(), o[1, 896, 16].ravel()]).astype('<f4').tofile(sys.argv[3] + '/face128.out')
-print('best score (logit)', o[1, 896, 1].max())
+
+import runner
+
+
+def main(model, photo, folder):
+    pixels = np.asarray(ImageOps.pad(Image.open(photo).convert("RGB"), (128, 128)))
+    outputs = {output.shape: output for output in runner.run(model, pixels.astype("f4") / 127.5 - 1).values()}
+    scores, boxes = outputs[1, 896, 1], outputs[1, 896, 16]
+    pixels.tofile(f"{folder}/face128.rgb")
+    runner.save([scores, boxes], f"{folder}/face128.out")
+    print("best score (logit)", scores.max())
+
+
+main(*sys.argv[1:])
