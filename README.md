@@ -4,9 +4,13 @@ Watches your posture through the webcam, from the terminal. Linux only for now. 
 recorded unless you run `jejeg record`.
 
     cargo build --release
-    ./target/release/jejeg run          # in the background: a dot in the top bar, reminders as notifications
-    ./target/release/jejeg              # live picture in the terminal (add --blink to count blinks)
+    ./target/release/jejeg              # the screen: live posture, summary, settings
+    ./target/release/jejeg run          # background only: an icon in the top bar, reminders as notifications
+    ./target/release/jejeg stop         # stop it completely
     ./target/release/jejeg help         # everything else
+
+One background process owns the webcam. `jejeg` starts it if needed and shows what it sees; closing the screen leaves
+it running in the tray, unless "Run in tray" is off. There are two themes, Jejeg (a spirit level) and Minimalist.
 
 In the background it reminds you to sit up after 30 seconds of slouching or tilting (again every 5 minutes), to rest
 your eyes every 20 minutes, and, if blink counting is on, to blink more. The webcam is off while paused or while the
@@ -19,10 +23,13 @@ Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily sta
 - `src/mesh.rs`: MediaPipe's face landmark model (Apache 2.0), hand-written, for `--blink`
 - `src/blink.rs`: blink counting
 - `src/posture.rs`: slouch and tilt rules from JejegApp, face only
-- `src/view.rs`: the terminal picture (needs 48x26)
+- `src/tui.rs`: the terminal screen, hand-written, no library
+- `src/link.rs`: the local socket between the screen and the background process, and starting it
+- `src/text.rs`: the text of the screen and the notifications, for a later translation
+- `src/view.rs`: the outline picture of `jejeg --picture` (needs 48x26), for testing
 - `src/tray.rs`: background mode, tray icon, notifications, screen lock
 - `src/remind.rs`, `src/stats.rs`, `src/config.rs`: reminder rules, daily totals, settings and webcams
-- `src/watcher.rs`: camera + detection + pace, shared by the terminal and the tray
+- `src/watcher.rs`: camera + detection + pace, shared by the background process and the testing views
 - `src/record.rs`: record and replay
 - `src/camera.rs`: V4L2 webcam
 ## Did an optimization break something?

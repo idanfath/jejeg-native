@@ -2,13 +2,16 @@ mod blink;
 mod camera;
 mod config;
 mod face;
+mod link;
 mod mesh;
 mod net;
 mod posture;
 mod record;
 mod remind;
 mod stats;
+mod text;
 mod tray;
+mod tui;
 mod view;
 mod watcher;
 
@@ -21,15 +24,16 @@ use watcher::{Look, Watcher};
 const HELP: &str = "jejeg: watches your posture through the webcam. Nothing is sent anywhere,
 and nothing is recorded unless you run `jejeg record`.
 
-  jejeg run          watch in the background: tray icon and reminders
-  jejeg              watch in this terminal (calibrates first if needed)
-  jejeg calibrate    sit straight for 5 seconds, then watch in this terminal
+  jejeg              open the screen: live posture, summary and settings
+  jejeg run          watch in the background only: tray icon and reminders
+  jejeg stop         stop watching
+  jejeg calibrate    sit straight for 8 seconds; this becomes your straight position
   jejeg stats        the last 7 days
   jejeg config       where the settings are, and what they are now
   jejeg cameras [N]  list the webcams, or choose number N
   jejeg autostart    show whether it starts at login; add on or off to change it
 
-For testing:
+For testing (these use the webcam themselves, so `jejeg stop` first):
   jejeg record       save webcam video for testing (3 minutes, on this PC only)
   jejeg replay FILE  run a recording: the first time saves the answers, later runs compare with them
   jejeg bench        detection speed and memory, without the camera
@@ -40,6 +44,7 @@ For testing:
   --blink            also count blinks (uses more CPU and memory)
   --sample ON/EVERY  count blinks for ON of every EVERY seconds, e.g. 60/300 (much lighter)
   --line             one line of numbers instead of the picture (lightest)
+  --picture          your face as an outline, next to where it was at calibration
   --save             replay: make this run the new base
   --seconds N        stop after N seconds
   --device PATH      camera, instead of the one in the settings";
@@ -51,11 +56,13 @@ fn main() {
     let (mut file, mut auto, mut half) = (None, false, false);
     let mut blink = Blink::Off;
     let mut args = env::args().skip(1);
+    let bare = args.len() == 0;
     while let Some(a) = args.next() {
         let mut num = || args.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| *v > 0.0).unwrap_or_else(|| die(format!("{a} needs a number")));
         match a.as_str() {
             "--fps" => fps = Some(num().clamp(0.2, 30.0)),
             "--line" => line = true,
+            "--picture" => {}
             "--blink" => blink = Blink::On,
             "--sample" => blink = args.next().and_then(|v| Blink::parse(&v)).unwrap_or_else(|| die("--sample needs seconds, like 60/300")),
             "--auto" => auto = true,
@@ -64,7 +71,13 @@ fn main() {
             "--seconds" => seconds = Some(num()),
             "--device" => device = Some(args.next().unwrap_or_else(|| die("--device needs a path"))),
             "-h" | "--help" | "help" => return println!("{HELP}"),
-            "run" => return tray::run(),
+            "run" => return match args.next().as_deref() {
+                Some("--foreground") => tray::run(),
+                Some(x) => die(format!("unknown option {x}")),
+                None if link::connect().is_some() => println!("Already running. `jejeg` opens the screen."),
+                None => { link::start(); println!("Jejeg is watching: look for the dot in the top bar. `jejeg` opens the screen, `jejeg stop` ends it."); }
+            },
+            "stop" => return println!("{}", if link::stop() { text::STOPPED } else { "Jejeg isn't running." }),
             "stats" => return stats::print(),
             "autostart" => return config::autostart(args.next()),
             "cameras" => return cameras(args.next()),
@@ -82,6 +95,11 @@ fn main() {
     if cmd == "bench" { return bench(); }
     if cmd == "replay" { return record::replay(&file.unwrap_or_else(|| die("replay needs a recording (.mkv)")), (!auto).then(|| fps.unwrap_or(5.0)), half, save_base, blink != Blink::Off); }
 
+    let screen = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if bare && screen { return tui::run(None); }
+    if cmd == "calibrate" && screen && device.is_none() { return tui::run(Some("calibrate")); }
+
+    if link::connect().is_some() { die("Jejeg is using the webcam in the background; `jejeg stop` first, or just run `jejeg`"); }
     let cfg = Config::load().0;
     let webcam = config::pick_webcam(device.as_deref(), &cfg.camera).unwrap_or_else(|e| die(e));
     let base = match config::load_calibration(&webcam) {
@@ -111,8 +129,9 @@ fn cameras(choose: Option<String>) {
     let all = config::webcams();
     if let Some(n) = choose {
         let c = n.parse::<usize>().ok().and_then(|n| all.get(n.wrapping_sub(1))).unwrap_or_else(|| die("no webcam with that number, see `jejeg cameras`"));
-        Config::set_camera(&c.name).unwrap_or_else(|e| die(e));
-        return println!("Using {}. If `jejeg run` is on, quit and start it again.", c.name);
+        Config::set("camera", &c.name).unwrap_or_else(|e| die(e));
+        if let Some(s) = link::connect() { link::send(&s, "reload"); }
+        return println!("Using {}.", c.name);
     }
     if all.is_empty() { println!("no webcam found"); }
     let used = config::pick_webcam(None, &Config::load().0.camera).map(|w| w.path);

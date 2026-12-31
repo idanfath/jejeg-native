@@ -1,0 +1,401 @@
+use crate::{config::{self, Blink, Config}, die, link::{self, Kind, Status}, stats, text};
+use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::net::UnixStream}, sync::atomic::{AtomicBool, Ordering}};
+
+type Ink = (u32, u8);
+const FLUID: Ink = (0xCFE33B, 185);
+const OLIVE: Ink = (0x6B7A00, 64);
+const DARK: Ink = (0x1C1B19, 234);
+const RIM: Ink = (0x4A4F54, 239);
+const BUBBLE: Ink = (0xF6F8E4, 230);
+const RED: Ink = (0xC81F18, 160);
+const EMPTY: Ink = (0x8A9096, 245);
+const TAPE: Ink = (0xF2B705, 214);
+
+#[derive(Clone, Copy)]
+struct Look { exact: bool, light: bool, min: bool }
+
+impl Look {
+    fn code(&self, layer: u8, (rgb, near): Ink) -> String {
+        if self.exact { format!("{layer};2;{};{};{}", rgb >> 16, rgb >> 8 & 255, rgb & 255) } else { format!("{layer};5;{near}") }
+    }
+    fn ink(&self, c: Ink, s: &str) -> String { format!("\x1b[{}m{s}\x1b[0m", self.code(38, c)) }
+    fn chip(&self, s: &str) -> String { format!("\x1b[1;{};{}m {s} \x1b[0m", self.code(48, FLUID), self.code(38, DARK)) }
+    fn accent(&self, s: &str) -> String { if self.min { s.into() } else { self.ink(if self.light { OLIVE } else { FLUID }, s) } }
+}
+
+fn bold(s: &str) -> String { format!("\x1b[1m{s}\x1b[0m") }
+fn grey(s: &str) -> String { format!("\x1b[90m{s}\x1b[0m") }
+fn red(s: &str) -> String { format!("\x1b[91m{s}\x1b[0m") }
+
+const DIAL: usize = 36;
+
+fn dial(l: Look, s: &Status) -> Vec<String> {
+    let (slump, lean) = s.dev.unwrap_or((0.0, 0.0));
+    let (on, out) = (s.dev.is_some(), matches!(s.kind, Kind::Slouch | Kind::Tilt));
+    let (mid, limit) = (17.5f32, 8.5);
+    let k = 1.5 / lean.hypot(slump).max(1.5);
+    let (bx, by) = (mid + lean * k * limit, mid + slump * k * limit);
+    let ring: Vec<(i32, i32)> = (0..28).map(|i| { let (s, c) = ((i as f32 + 0.5) * std::f32::consts::PI / 14.0).sin_cos(); ((mid + 11.5 * c).round() as i32, (mid + 11.5 * s).round() as i32) }).collect();
+    let mark = if out { RED } else { DARK };
+    let dot = |x: i32, y: i32| -> Option<Ink> {
+        let (dx, dy) = (x as f32 - mid, y as f32 - mid);
+        let (r, b) = (dx.hypot(dy), (x as f32 - bx).hypot(y as f32 - by));
+        Some(if r > 18.0 { return None } else if r > 16.9 { RIM } else if on && b < 3.1 { BUBBLE } else if on && b < 4.0 { mark }
+            else if (dx.abs() < 1.0 || dy.abs() < 1.0) && r > 14.0 { DARK } else if ring.contains(&(x, y)) { mark } else if (r - 4.6).abs() < 0.55 { DARK }
+            else if on { FLUID } else { EMPTY })
+    };
+    (0..DIAL as i32 / 2).map(|row| {
+        let (mut o, mut last) = (String::new(), String::new());
+        for x in 0..DIAL as i32 {
+            let (code, ch) = match (dot(x, row * 2), dot(x, row * 2 + 1)) {
+                (None, None) => ("0".into(), ' '),
+                (Some(a), None) => (format!("0;{}", l.code(38, a)), '▀'),
+                (None, Some(b)) => (format!("0;{}", l.code(38, b)), '▄'),
+                (Some(a), Some(b)) => (format!("0;{};{}", l.code(38, a), l.code(48, b)), '▀'),
+            };
+            if code != last { o += &format!("\x1b[{code}m"); last = code; }
+            o.push(ch);
+        }
+        o + "\x1b[0m"
+    }).collect()
+}
+
+fn bar(l: Look, v: f32) -> String {
+    let n = (v.clamp(0.0, 2.0) * 10.0).round() as usize;
+    let (full, empty) = if l.min { ("━", "─") } else { ("█", "·") };
+    let fill = |n: usize| { let s = full.repeat(n); if v > 1.0 { red(&s) } else { l.accent(&s) } };
+    format!("{}{}{}{}{}", fill(n.min(10)), grey(&empty.repeat(10 - n.min(10))), bold("┃"), fill(n.saturating_sub(11)), grey(&empty.repeat(9 - n.saturating_sub(11).min(9))))
+}
+
+fn monitor(l: Look, s: &Status) -> Vec<String> {
+    let name = if l.min { s.label.clone() } else { s.label.to_uppercase() };
+    let name = match s.kind { Kind::Slouch | Kind::Tilt => red(&bold(&name).replace("\x1b[0m", "")), Kind::Upright => format!("\x1b[1m{}", l.accent(&name)), Kind::Away | Kind::Paused => grey(&name), Kind::Other => bold(&name) };
+    let (slouch, tilt) = match s.dev {
+        None => (grey("—"), grey("—")),
+        Some((slump, lean)) => (
+            format!("{} {}", bar(l, slump), grey(if slump > 1.0 { text::PAST_LIMIT } else { text::OK })),
+            if s.side { grey(text::NO_TILT) } else { format!("{} {}", bar(l, lean.abs()), grey(&format!("{:.0}°", lean.abs() * 12.0))) },
+        ),
+    };
+    let seen = s.day.seen();
+    let row = |k: &str, v: String| format!("{}{v}", grey(&format!("{k:16}")));
+    vec![name, grey(&s.why), String::new(), format!("slouch  {slouch}"), format!("tilt    {tilt}"), String::new(),
+        row("blinks", s.blinks.clone()),
+        row("upright today", if seen < 60.0 { "—".into() } else { format!("{:.0}%", s.day.upright / seen * 100.0) }),
+        row("next eye break", s.rest.map_or("—".into(), |r| format!("{}:{:02}", r as u32 / 60, r as u32 % 60)))]
+}
+
+type Week = Vec<(usize, i32, Option<stats::Day>)>;
+
+fn summary(l: Look, week: &Week) -> Vec<String> {
+    let mut o = vec![grey(&format!("{:8}{:29}{}", "day", "upright", "watched"))];
+    for (i, (wday, mday, day)) in week.iter().enumerate() {
+        let name = format!("{:8}", format!("{} {mday}", text::DAYS[*wday]));
+        let name = if i + 1 == week.len() { bold(&name) } else { name };
+        o.push(match day.as_ref().filter(|d| d.seen() >= 60.0) {
+            None => format!("{name}{}", grey(&format!("{}    —", if l.min { "─" } else { "·" }.repeat(20)))),
+            Some(d) => {
+                let up = d.upright / d.seen();
+                let n = (up * 20.0).round() as usize;
+                let bar = if l.min { format!("{}{}", "━".repeat(n), grey(&"─".repeat(20 - n))) } else { l.ink(TAPE, &"▆".repeat(n)) + &red(&"▆".repeat(20 - n)) };
+                format!("{name}{bar}  {:>3.0}%    {}", up * 100.0, grey(&stats::time(d.seen())))
+            }
+        });
+    }
+    if let Some((_, _, Some(d))) = week.last() {
+        let row = |k: &str, v: String| format!("{}{v}", grey(&format!("{k:11}")));
+        o.extend([String::new(), bold("Today"), row("slouching", stats::time(d.slouch)), row("tilted", stats::time(d.tilted)),
+            row("blinks", if d.blink_secs >= 60.0 { format!("{:.0} per min", d.blinks / d.blink_secs * 60.0) } else { "—".into() })]);
+    }
+    o
+}
+
+struct Row { name: &'static str, key: &'static str, help: &'static str, choices: Vec<(String, String)>, at: usize }
+
+fn rows(c: &Config, webcams: &[String], login: bool) -> Vec<Row> {
+    let row = |name, key, help, choices: &[(&str, &str)], now: String| {
+        let mut choices: Vec<(String, String)> = choices.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        let at = choices.iter().position(|(_, v)| *v == now).unwrap_or_else(|| { choices.insert(0, (if key == "slouch_after" { format!("{now} s") } else { now.clone() }, now)); 0 });
+        Row { name, key, help, choices, at }
+    };
+    let on = |b: bool| if b { "on" } else { "off" }.to_string();
+    const ON: &[(&str, &str)] = &[("On", "on"), ("Off", "off")];
+    let cams: Vec<(&str, &str)> = webcams.iter().map(|w| (w.split(": ").next().filter(|s| webcams.iter().filter(|o| o.starts_with(*s)).count() == 1).unwrap_or(w), w.as_str())).collect();
+    let cam = if c.camera.is_empty() { webcams.first().cloned().unwrap_or_else(|| "none found".into()) } else { c.camera.clone() };
+    let blink = match c.blink { Blink::Off => "off".into(), Blink::On => "on".into(), Blink::Sample(a, b) => format!("{a}/{b}") };
+    vec![
+        row("Theme", "theme", "How this screen looks", &[("Jejeg", "jejeg"), ("Minimalist", "minimalist")], if c.minimalist { "minimalist" } else { "jejeg" }.into()),
+        row("Webcam", "camera", "Each webcam keeps its own calibration", &cams, cam),
+        row("Sensitivity", "sensitivity", "How little you can move before it counts", &[("Relaxed", "0.75"), ("Normal", "1"), ("Strict", "1.35")], c.sensitivity.to_string()),
+        row("Remind after", "slouch_after", "Seconds of slouching or tilting before a reminder", &[("15 s", "15"), ("30 s", "30"), ("1 min", "60")], c.slouch_after.to_string()),
+        row("Count blinks", "blink", "More often uses more CPU; needs a webcam in front of you", &[("Off", "off"), ("1 min in 5", "60/300"), ("Always", "on")], blink),
+        row("Eye breaks", "twenty", "Every 20 minutes, look 6 m away for 20 seconds", ON, on(c.twenty)),
+        row("Run in tray", "tray", "Keep watching after you close this screen", ON, on(c.tray)),
+        row("Start at login", LOGIN, "Starts in the tray", ON, on(login)),
+    ]
+}
+const LOGIN: &str = "login";
+
+fn settings(l: Look, rows: &[Row], at: usize, note: &str) -> Vec<String> {
+    let mut o: Vec<String> = rows.iter().enumerate().map(|(i, r)| {
+        let here = i == at;
+        let name = format!("{:16}", r.name);
+        let mut s = if here { format!("{} {}", l.accent("›"), bold(&name)) } else { format!("  {}", grey(&name)) };
+        for (j, (label, _)) in r.choices.iter().enumerate() {
+            s += &match (j == r.at, l.min) {
+                (false, _) => grey(&format!(" {label} ")),
+                (true, true) => bold(&format!("[{label}]")),
+                (true, false) if here => l.chip(label),
+                (true, false) => format!("\x1b[1m{}", l.accent(&format!(" {label} "))),
+            };
+        }
+        s
+    }).collect();
+    o.extend([String::new(), format!("  {}", if note.is_empty() { grey(rows[at].help) } else { red(note) })]);
+    o
+}
+
+struct Ui { look: Look, s: Option<Status>, page: usize, rows: Vec<Row>, at: usize, week: Week, note: String }
+
+impl Ui {
+    fn draw(&self, w: usize, h: usize) -> Vec<String> {
+        let l = self.look;
+        let mut o = vec![if l.min { bold("Jejeg") } else { l.chip("Jejeg") }];
+        for (i, p) in text::PAGES.iter().enumerate() {
+            let t = format!("{} {p}", i + 1);
+            o[0] += &format!("   {}", if i == self.page { format!("\x1b[1m{}", if l.min { t + "\x1b[0m" } else { l.accent(&t) }) } else { grey(&t) });
+        }
+        o.push(String::new());
+        let body = match (self.page, &self.s) {
+            (0, None) => vec![grey(text::STARTING)],
+            (0, Some(s)) => {
+                let (side, text) = (dial(l, s), monitor(l, s));
+                if !l.min && w >= DIAL + 40 && h >= side.len() + 3 {
+                    side.iter().enumerate().map(|(i, d)| format!("{d}   {}", text.get(i.wrapping_sub(1)).map_or("", |t| t))).collect()
+                } else if !l.min && w >= DIAL && h >= side.len() + text.len() + 4 {
+                    [side, vec![String::new()], text].concat()
+                } else { text }
+            }
+            (1, _) => summary(l, &self.week),
+            _ => settings(l, &self.rows, self.at, &self.note),
+        };
+        o.extend(body);
+        o.resize(h.saturating_sub(1), String::new());
+        let pause = if self.s.as_ref().is_some_and(|s| s.label == text::PAUSED) { "p resume" } else { "p pause" };
+        let keys: &[&str] = match self.page { 0 => &[pause, "c calibrate"], 2 => &["↑↓ choose", "←→ change"], _ => &[] };
+        o.push(grey(&[keys, &["q close", "Q stop Jejeg"]].concat().join("   ")));
+        o
+    }
+
+    fn refresh(&mut self) {
+        let c = Config::load().0;
+        self.look.min = c.minimalist;
+        self.rows = rows(&c, &config::webcams().into_iter().map(|w| w.name).collect::<Vec<_>>(), config::starts_at_login());
+        self.at = self.at.min(self.rows.len() - 1);
+    }
+
+    fn change(&mut self, by: isize, bg: &UnixStream) {
+        let r = &self.rows[self.at];
+        let n = r.choices.len() as isize;
+        if n < 2 { return; }
+        let v = &r.choices[(r.at as isize + by).rem_euclid(n) as usize].1;
+        let done = if r.key == LOGIN { config::start_at_login(v == "on") } else { Config::set(r.key, v) };
+        self.note = done.err().map_or(String::new(), |e| format!("not saved: {e}"));
+        link::send(bg, "reload");
+        self.refresh();
+    }
+}
+
+static LEAVE: AtomicBool = AtomicBool::new(false);
+extern "C" fn on_leave(_: i32) { LEAVE.store(true, Ordering::Relaxed); }
+extern "C" fn on_resize(_: i32) {}
+
+struct Term(libc::termios);
+
+impl Term {
+    fn open() -> Term {
+        unsafe {
+            let mut old = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut old) != 0 { die("this needs a terminal"); }
+            let mut raw: libc::termios = old;
+            libc::cfmakeraw(&mut raw);
+            libc::tcsetattr(0, libc::TCSAFLUSH, &raw);
+            for s in [libc::SIGTERM, libc::SIGHUP] { libc::signal(s, on_leave as extern "C" fn(i32) as libc::sighandler_t); }
+            libc::signal(libc::SIGWINCH, on_resize as extern "C" fn(i32) as libc::sighandler_t);
+            put("\x1b[?1049h\x1b[?25l\x1b[?7l");
+            let hook = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |p| { drop(Term(old)); hook(p); }));
+            Term(old)
+        }
+    }
+    fn size() -> (usize, usize) {
+        let mut z: libc::winsize = unsafe { std::mem::zeroed() };
+        let ok = unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut z) == 0 && z.ws_col > 0 && z.ws_row > 0 };
+        if ok { (z.ws_col as usize, z.ws_row as usize) } else { (80, 24) }
+    }
+    fn is_light() -> bool {
+        put("\x1b]11;?\x07\x1b[c");
+        let mut got = Vec::new();
+        while !(got.contains(&b'c') && got.windows(3).any(|w| w == b"\x1b[?")) || got.last() != Some(&b'c') {
+            if !ready(&mut [pollfd(0)], 300) { break; }
+            let mut b = [0; 64];
+            match std::io::stdin().lock().read(&mut b) { Ok(n) if n > 0 => got.extend(&b[..n]), _ => break }
+        }
+        light(&String::from_utf8_lossy(&got))
+    }
+}
+
+fn light(answer: &str) -> bool {
+    let Some((_, rgb)) = answer.split_once("rgb:") else { return false };
+    let v: Vec<f32> = rgb.split(['/', '\x07', '\x1b']).take(3).filter_map(|h| Some(u32::from_str_radix(h, 16).ok()? as f32 / (16f32.powi(h.len() as i32) - 1.0))).collect();
+    matches!(v[..], [r, g, b] if 0.3 * r + 0.6 * g + 0.1 * b > 0.5)
+}
+
+impl Drop for Term {
+    fn drop(&mut self) {
+        put("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
+        unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &self.0); }
+    }
+}
+
+fn put(s: &str) { let mut o = std::io::stdout().lock(); let _ = o.write_all(s.as_bytes()).and_then(|_| o.flush()); }
+fn pollfd(fd: i32) -> libc::pollfd { libc::pollfd { fd, events: libc::POLLIN, revents: 0 } }
+fn ready(p: &mut [libc::pollfd], ms: i32) -> bool { unsafe { libc::poll(p.as_mut_ptr(), p.len() as _, ms) > 0 } }
+
+#[derive(PartialEq, Debug)]
+enum Key { Char(char), Up, Down, Left, Right }
+
+fn keys(b: &[u8]) -> Vec<Key> {
+    let (mut o, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        if b[i] == 27 && matches!(b.get(i + 1), Some(b'[' | b'O')) {
+            let end = (i + 2..b.len()).find(|&j| b[j] >= 0x40).unwrap_or(b.len() - 1);
+            if end == i + 2 { o.extend(match b[end] { b'A' => Some(Key::Up), b'B' => Some(Key::Down), b'C' => Some(Key::Right), b'D' => Some(Key::Left), _ => None }); }
+            i = end + 1;
+        } else { o.push(Key::Char(b[i] as char)); i += 1; }
+    }
+    o
+}
+
+enum End { Close, Stop, Gone }
+
+pub fn run(first: Option<&str>) {
+    let mut bg = link::connect().unwrap_or_else(link::start);
+    if let Some(c) = first { link::send(&bg, c); }
+    let term = Term::open();
+    let exact = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
+    let mut ui = Ui { look: Look { exact, light: Term::is_light(), min: false }, s: None, page: 0, rows: Vec::new(), at: 0, week: stats::week(), note: String::new() };
+    ui.refresh();
+    let (mut got, mut shown) = (Vec::new(), Vec::new());
+    let end = 'main: loop {
+        let (w, h) = Term::size();
+        let now = ui.draw(w, h);
+        if now != shown {
+            put(&format!("\x1b[?2026h\x1b[H{}\x1b[K\x1b[?2026l", now.join("\x1b[K\r\n")));
+            shown = now;
+        }
+        let mut p = [pollfd(0), pollfd(bg.as_raw_fd())];
+        let any = ready(&mut p, -1);
+        if LEAVE.load(Ordering::Relaxed) { break End::Close; }
+        if !any { shown.clear(); continue; }
+        let mut b = [0; 4096];
+        if p[1].revents != 0 {
+            let n = bg.read(&mut b).unwrap_or(0);
+            if n == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                let Some(again) = link::connect() else { break End::Gone };
+                bg = again;
+                got.clear();
+                continue;
+            }
+            got.extend(&b[..n]);
+            while let Some(i) = got.iter().position(|c| *c == b'\n') {
+                let line: Vec<u8> = got.drain(..=i).collect();
+                let Some(s) = Status::parse(&String::from_utf8_lossy(&line)) else {
+                    drop(term);
+                    die("another version of Jejeg is running in the background; `jejeg stop`, then try again");
+                };
+                if let Some(d) = ui.week.last_mut() {
+                    if d.2.as_ref().is_some_and(|d| d.date != s.day.date) { ui.week = stats::week(); }
+                    if let Some(d) = ui.week.last_mut() { d.2 = Some(s.day.clone()); }
+                }
+                ui.s = Some(s);
+            }
+        }
+        if p[0].revents == 0 { continue; }
+        let n = std::io::stdin().lock().read(&mut b).unwrap_or(0);
+        if n == 0 { break End::Close; }
+        for k in keys(&b[..n]) {
+            match k {
+                Key::Char('q' | '\x03') => break 'main End::Close,
+                Key::Char('Q') => break 'main End::Stop,
+                Key::Char(c @ '1'..='3') => ui.page = c as usize - '1' as usize,
+                Key::Char('\t') => ui.page = (ui.page + 1) % 3,
+                Key::Char('p') if ui.page == 0 => { link::send(&bg, "pause"); }
+                Key::Char('c') if ui.page == 0 => { link::send(&bg, "calibrate"); }
+                Key::Up if ui.page == 2 => { ui.at = (ui.at + ui.rows.len() - 1) % ui.rows.len(); ui.note.clear(); }
+                Key::Down if ui.page == 2 => { ui.at = (ui.at + 1) % ui.rows.len(); ui.note.clear(); }
+                Key::Left if ui.page == 2 => ui.change(-1, &bg),
+                Key::Right if ui.page == 2 => ui.change(1, &bg),
+                _ => {}
+            }
+        }
+    };
+    drop(term);
+    let stay = matches!(end, End::Close) && Config::load().0.tray;
+    drop(bg);
+    if !stay { link::stop(); }
+    put(&format!("{}\n", if stay { text::STILL_RUNNING } else { text::STOPPED }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn bare(s: &str) -> String {
+        let (mut o, mut c) = (String::new(), s.chars());
+        while let Some(x) = c.next() { if x == '\x1b' { for y in c.by_ref() { if y.is_ascii_alphabetic() { break; } } } else { o.push(x); } }
+        o
+    }
+    fn ui(min: bool, page: usize, s: Status) -> Ui {
+        let c = Config::parse("slouch_after = 45\ncamera = HD: HD").0;
+        Ui { look: Look { exact: true, light: false, min }, s: Some(s), page, rows: rows(&c, &["HD: HD".into()], false), at: 0, week: stats::week(), note: String::new() }
+    }
+    fn status(slump: f32, side: bool) -> Status {
+        let day = stats::Day { date: "2026-12-31".into(), upright: 5400.0, slouch: 1800.0, ..Default::default() };
+        Status { kind: if slump > 1.0 { Kind::Slouch } else { Kind::Upright }, label: "Word".into(), why: "Why".into(), dev: Some((slump, 0.25)), side, blinks: "off".into(), rest: Some(75.0), day }
+    }
+
+    #[test]
+    fn every_page_fits_every_terminal() {
+        for (min, page, w, h) in (0..3).flat_map(|p| [(80, 24), (40, 40), (60, 15), (10, 2), (1, 1)].into_iter().flat_map(move |(w, h)| [(true, p, w, h), (false, p, w, h)])) {
+            for s in [status(0.2, false), status(9.0, true), Status { dev: None, ..status(0.0, false) }] {
+                let o = ui(min, page, s).draw(w, h);
+                assert_eq!(o.len(), h, "{min} {page} {w}x{h}");
+                if w == 80 { assert!(o.iter().all(|l| bare(l).chars().count() <= 80), "{min} {page} too wide"); }
+            }
+        }
+    }
+
+    #[test]
+    fn monitor_shows_the_level_the_limits_and_the_side_view() {
+        let o = ui(false, 0, status(1.5, true)).draw(80, 24).iter().map(|l| bare(l)).collect::<Vec<_>>().join("\n");
+        println!("{o}");
+        for t in ["▀▀▀", "WORD", "past limit", "can't be judged from the side", "75%", "1:15", "p pause"] { assert!(o.contains(t), "{t}"); }
+        assert!(!ui(true, 0, status(0.1, false)).draw(80, 24).concat().contains('▀'));
+        let l = Look { exact: true, light: false, min: true };
+        for v in [-1.0, 0.0, 0.5, 1.0, 1.05, 1.1, 1.5, 2.0, 9.0] { assert_eq!(bare(&bar(l, v)).chars().count(), 20, "{v}"); }
+    }
+
+    #[test]
+    fn settings_show_values_written_by_hand() {
+        let o = ui(true, 2, status(0.0, false)).draw(80, 24).iter().map(|l| bare(l)).collect::<Vec<_>>().join("\n");
+        println!("{o}");
+        assert!(o.contains("[45 s]") && o.contains("[HD]") && o.contains("[Normal]") && o.contains("› Theme"));
+    }
+
+    #[test]
+    fn keys_and_terminal_answers() {
+        assert_eq!(keys(b"q\x1b[A\x1bOB\x1b[1;5C\x1b[3~\x1b3"), [Key::Char('q'), Key::Up, Key::Down, Key::Char('\x1b'), Key::Char('3')]);
+        assert!(light("\x1b]11;rgb:ffff/ffff/dddd\x07\x1b[?62c") && !light("\x1b]11;rgb:1e/1e/1e\x1b\\") && !light("\x1b[?6c"));
+    }
+}

@@ -5,14 +5,14 @@ use std::{fs, path::PathBuf};
 pub struct Day { pub date: String, pub upright: f32, pub slouch: f32, pub tilted: f32, pub away: f32, pub blinks: f32, pub blink_secs: f32 }
 
 impl Day {
-    fn parse(l: &str) -> Option<Day> {
+    pub fn parse(l: &str) -> Option<Day> {
         let mut p = l.split(' ');
         let date = p.next()?.to_string();
         let v: Vec<f32> = p.map(|x| x.parse().ok()).collect::<Option<_>>()?;
         match v[..] { [upright, slouch, tilted, away, blinks, blink_secs] => Some(Day { date, upright, slouch, tilted, away, blinks, blink_secs }), _ => None }
     }
-    fn line(&self) -> String { format!("{} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}", self.date, self.upright, self.slouch, self.tilted, self.away, self.blinks, self.blink_secs) }
-    fn seen(&self) -> f32 { self.upright + self.slouch + self.tilted }
+    pub fn line(&self) -> String { format!("{} {:.0} {:.0} {:.0} {:.0} {:.0} {:.0}", self.date, self.upright, self.slouch, self.tilted, self.away, self.blinks, self.blink_secs) }
+    pub fn seen(&self) -> f32 { self.upright + self.slouch + self.tilted }
 
     pub fn summary(&self) -> String {
         if self.seen() < 60.0 { return "nothing yet".into(); }
@@ -20,14 +20,23 @@ impl Day {
     }
 }
 
-fn time(s: f32) -> String { let m = (s / 60.0) as u32; if m < 60 { format!("{m} min") } else { format!("{} h {:02} min", m / 60, m % 60) } }
+pub fn time(s: f32) -> String { let m = (s / 60.0) as u32; if m < 60 { format!("{m} min") } else { format!("{} h {:02} min", m / 60, m % 60) } }
 
-fn today() -> String {
+fn today() -> String { date(0).0 }
+
+fn date(ago: i32) -> (String, usize, i32) {
     unsafe {
         let (now, mut t) = (libc::time(std::ptr::null_mut()), std::mem::zeroed());
         libc::localtime_r(&now, &mut t);
-        format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)
+        (t.tm_mday, t.tm_hour) = (t.tm_mday - ago, 12);
+        libc::mktime(&mut t);
+        (format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday), t.tm_wday as usize, t.tm_mday)
     }
+}
+
+pub fn week() -> Vec<(usize, i32, Option<Day>)> {
+    let all = load();
+    (0..7).rev().map(|ago| { let (d, wday, mday) = date(ago); (wday, mday, all.iter().find(|x| x.date == d).cloned()) }).collect()
 }
 
 fn path() -> PathBuf { data_dir().join("days") }
@@ -74,5 +83,7 @@ mod tests {
         assert_eq!(Day::parse(&d.line()), Some(d.clone()));
         assert_eq!(d.summary(), "1 h 20 min, 75% upright");
         assert_eq!(Day::parse("2026-12-31 1 2"), None);
+        let (a, b) = (date(0), date(1));
+        assert!((b.1 + 1) % 7 == a.1 && b.0 < a.0);
     }
 }

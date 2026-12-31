@@ -21,10 +21,10 @@ impl Blink {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32 }
+pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32, pub minimalist: bool, pub tray: bool }
 
 const DEFAULT: &str = "\
-# Jejeg settings. Quit Jejeg from the tray and start it again to apply changes.
+# Jejeg settings. Easiest to change in `jejeg`, page 3. After changing them here, stop Jejeg and start it again.
 
 # webcam name from `jejeg cameras`; empty = the first one
 camera =
@@ -38,21 +38,28 @@ twenty = on
 blink = off
 # remind when blinking less often than this per minute
 blink_min = 8
+# look of the terminal screen: jejeg or minimalist
+theme = jejeg
+# keep watching from the tray after the terminal screen is closed (on / off)
+tray = on
 ";
 
 impl Config {
-    fn parse(text: &str) -> (Config, Vec<String>) {
-        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0 };
+    pub fn parse(text: &str) -> (Config, Vec<String>) {
+        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0, minimalist: false, tray: true };
         let mut bad = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (k, v) = line.split_once('=').map_or((line, ""), |(k, v)| (k.trim(), v.trim()));
             let num = |lo: f32, hi: f32| v.parse::<f32>().ok().filter(|x| (lo..=hi).contains(x));
+            let on = match v { "on" => Some(true), "off" => Some(false), _ => None };
             let ok = match k {
                 "camera" => { c.camera = v.into(); true }
                 "sensitivity" => num(0.2, 5.0).map(|x| c.sensitivity = x).is_some(),
                 "slouch_after" => num(1.0, 3600.0).map(|x| c.slouch_after = x).is_some(),
                 "blink_min" => num(1.0, 60.0).map(|x| c.blink_min = x).is_some(),
-                "twenty" => match v { "on" => { c.twenty = true; true } "off" => { c.twenty = false; true } _ => false },
+                "twenty" => on.map(|x| c.twenty = x).is_some(),
+                "tray" => on.map(|x| c.tray = x).is_some(),
+                "theme" => match v { "jejeg" => { c.minimalist = false; true } "minimalist" => { c.minimalist = true; true } _ => false },
                 "blink" => Blink::parse(v).map(|x| c.blink = x).is_some(),
                 _ => false,
             };
@@ -69,14 +76,24 @@ impl Config {
         Self::parse(&fs::read_to_string(&p).unwrap_or_default())
     }
 
-    pub fn set_camera(name: &str) -> std::io::Result<()> {
+    pub fn set(key: &str, value: &str) -> std::io::Result<()> {
         Self::load();
-        let text = fs::read_to_string(Self::path())?;
-        let mut lines: Vec<String> = text.lines().filter(|l| l.split('=').next().unwrap().trim() != "camera").map(String::from).collect();
-        let at = lines.iter().position(|l| l.contains("webcam name")).map_or(0, |i| i + 1);
-        lines.insert(at, format!("camera = {name}"));
-        fs::write(Self::path(), lines.join("\n") + "\n")
+        fs::write(Self::path(), with(&fs::read_to_string(Self::path())?, key, value))
     }
+}
+
+fn with(text: &str, key: &str, value: &str) -> String {
+    let is = |l: &str| l.split_once('=').is_some_and(|(k, _)| k.trim() == key);
+    let (mut out, mut found) = (String::new(), false);
+    for l in text.lines() {
+        if is(l) { if !found { out += &format!("{key} = {value}\n"); } found = true; } else { out += l; out.push('\n'); }
+    }
+    if !found {
+        let all: Vec<&str> = DEFAULT.lines().collect();
+        if let Some(i) = all.iter().position(|l| is(l)) { out += all[i - 1]; out.push('\n'); }
+        out += &format!("{key} = {value}\n");
+    }
+    out
 }
 
 pub struct Webcam { pub name: String, pub path: String }
@@ -120,17 +137,24 @@ pub fn load_calibration(cam: &Webcam) -> Option<Baseline> {
     match v[..] { [2.0, cy, size, nose_drop, roll] if size > 0.0 => Some(Baseline { cy, size, nose_drop, roll }), _ => None }
 }
 
+fn login_file() -> PathBuf { home("XDG_CONFIG_HOME", ".config").join("autostart/jejeg.desktop") }
+pub fn starts_at_login() -> bool { login_file().exists() }
+
+pub fn start_at_login(on: bool) -> std::io::Result<()> {
+    let p = login_file();
+    if !on { return if p.exists() { fs::remove_file(&p) } else { Ok(()) }; }
+    let text = format!("[Desktop Entry]\nType=Application\nName=Jejeg\nComment=Posture reminders\nExec=\"{}\" run\n", env::current_exe()?.display());
+    fs::create_dir_all(p.parent().unwrap())?;
+    fs::write(&p, text)
+}
+
 pub fn autostart(arg: Option<String>) {
-    let p = home("XDG_CONFIG_HOME", ".config").join("autostart/jejeg.desktop");
     match arg.as_deref() {
-        Some("on") => {
-            let exe = env::current_exe().unwrap_or_else(|e| die(e));
-            let text = format!("[Desktop Entry]\nType=Application\nName=Jejeg\nComment=Posture reminders\nExec=\"{}\" run\n", exe.display());
-            fs::create_dir_all(p.parent().unwrap()).and_then(|_| fs::write(&p, text)).unwrap_or_else(|e| die(e));
-            println!("Jejeg will start when you log in ({})", p.display());
+        Some(a @ ("on" | "off")) => {
+            start_at_login(a == "on").unwrap_or_else(|e| die(e));
+            if a == "on" { println!("Jejeg will start when you log in ({})", login_file().display()); } else { println!("Jejeg won't start when you log in"); }
         }
-        Some("off") => { if p.exists() { fs::remove_file(&p).unwrap_or_else(|e| die(e)); } println!("Jejeg won't start when you log in"); }
-        _ => println!("start at login: {}\nchange it with: jejeg autostart on|off", if p.exists() { "on" } else { "off" }),
+        _ => println!("start at login: {}\nchange it with: jejeg autostart on|off", if starts_at_login() { "on" } else { "off" }),
     }
 }
 
@@ -145,5 +169,14 @@ mod tests {
         assert_eq!((c.camera.as_str(), c.blink, c.sensitivity, c.twenty), ("HD Webcam: HD = x", Blink::Sample(60.0, 300.0), 1.0, false));
         assert_eq!(bad, ["sensitivity = lots", "nope = 1"]);
         assert_eq!(Blink::parse("300/60"), None);
+    }
+
+    #[test]
+    fn changing_a_setting_keeps_the_rest_of_the_file() {
+        assert_eq!(with("# mine\nblink=off\n\ncamera = a = b\n", "blink", "on"), "# mine\nblink = on\n\ncamera = a = b\n");
+        let old = with("# mine\nblink = off", "theme", "minimalist");
+        assert!(old.starts_with("# mine\nblink = off\n# look") && old.ends_with("\ntheme = minimalist\n"));
+        let (c, bad) = Config::parse(&with(DEFAULT, "tray", "off"));
+        assert!(!c.tray && bad.is_empty());
     }
 }

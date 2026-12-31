@@ -14,6 +14,8 @@ pub struct Reminders { bent: f32, since_posture: f32, told: bool, low: f32, sinc
 impl Reminders {
     pub fn new() -> Self { Reminders { bent: 0.0, since_posture: f32::MAX, told: false, low: 0.0, since_blink: f32::MAX, screen: 0.0, away: 0.0 } }
 
+    pub fn until_break(&self) -> f32 { (TWENTY_EVERY - self.screen).max(0.0) }
+
     pub fn step(&mut self, dt: f32, state: State, rate: Option<f32>, c: &Config) -> Vec<Reminder> {
         let mut out = Vec::new();
         self.since_posture += dt;
@@ -48,7 +50,7 @@ impl Reminders {
 mod tests {
     use super::*;
     fn run(r: &mut Reminders, state: State, rate: Option<f32>, secs: usize) -> Vec<(usize, Reminder)> {
-        let c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: crate::config::Blink::On, blink_min: 8.0 };
+        let c = Config::parse("").0;
         (1..=secs).flat_map(|t| r.step(1.0, state, rate, &c).into_iter().map(move |k| (t, k))).collect()
     }
 

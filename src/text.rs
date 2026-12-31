@@ -1,0 +1,44 @@
+pub const UPRIGHT: &str = "Upright";
+pub const SLOUCHING: &str = "Slouching";
+pub const TILTED: &str = "Tilted";
+pub const AWAY: &str = "Away";
+pub const PAUSED: &str = "Paused";
+pub const LOCKED: &str = "Screen locked";
+pub const STARTING: &str = "Starting";
+pub const CALIBRATING: &str = "Calibrating";
+pub const UNCALIBRATED: &str = "Not calibrated yet";
+pub const NO_PICTURE: &str = "No picture";
+
+pub const AT_ZERO: &str = "Head at your calibrated position";
+pub const SIDE: &str = "Webcam sees you from the side";
+pub const LOWER: &str = "Head lower";
+pub const CLOSER: &str = "Closer to the screen";
+pub const LOOKING_DOWN: &str = "Looking down";
+pub const OUT_OF_VIEW: &str = "Head sank out of view";
+pub const TILT_LEFT: &str = "Head tilted left";
+pub const TILT_RIGHT: &str = "Head tilted right";
+pub const NO_FACE: &str = "No face visible";
+pub const WEBCAM_OFF: &str = "Webcam is off";
+pub const HOW_TO_CALIBRATE: &str = "Sit up straight and press c";
+pub const GET_READY: &str = "Sit up straight and look at the screen";
+pub const HOLD_STILL: &str = "Hold still";
+
+pub const N_SETTINGS: &str = "Some settings were ignored";
+pub const N_GET_READY: (&str, &str) = ("Sit up straight", "Look at the screen for 8 seconds.");
+pub const N_CALIBRATED: (&str, &str) = ("Calibrated", "This is now your straight position.");
+pub const N_CALIBRATION_FAILED: &str = "Calibration failed";
+pub const N_UNCALIBRATED: (&str, &str) = ("Jejeg needs a calibration", "Sit up straight, then choose Calibrate from the dot in the top bar.");
+pub const N_SLOUCH: (&str, &str) = ("Sit up straight", "You've been slouching for a while.");
+pub const N_TILT: (&str, &str) = ("Straighten your head", "It's been tilted to one side for a while.");
+pub const N_BLINK: &str = "Blink more";
+pub const N_TWENTY: (&str, &str) = ("Rest your eyes", "Look at something 6 metres away for 20 seconds.");
+
+pub const PAGES: [&str; 3] = ["Monitor", "Summary", "Settings"];
+pub const PAST_LIMIT: &str = "past limit";
+pub const OK: &str = "ok";
+pub const NO_TILT: &str = "can't be judged from the side";
+pub const MEASURING: &str = "measuring";
+pub const OFF: &str = "off";
+pub const STILL_RUNNING: &str = "Jejeg is still running in the tray. `jejeg` opens this screen again, `jejeg stop` ends it.";
+pub const STOPPED: &str = "Jejeg stopped. No more reminders until you start it.";
+pub const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
