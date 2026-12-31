@@ -1,8 +1,10 @@
 use crate::{
     camera::Camera,
-    config::Blink,
-    posture::blink::{self, Blinks},
-    posture::{features, Baseline, Features, Session},
+    posture::{
+        blink::{self, Blinks},
+        features, Baseline, Features, Session,
+    },
+    settings::config::Blink,
     text::Text,
     vision::face::Frame,
 };

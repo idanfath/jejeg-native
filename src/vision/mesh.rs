@@ -1,6 +1,6 @@
-use crate::{
-    vision::face::{rgb, Face, Frame},
-    vision::net::{depthwise_row, Dense, Depthwise, Reader, PIXELS},
+use crate::vision::{
+    face::{rgb, Face, Frame},
+    net::{depthwise_row, Dense, Depthwise, Reader, PIXELS},
 };
 
 static WEIGHTS: &[u8] = include_bytes!("../../model/facemesh.f16");

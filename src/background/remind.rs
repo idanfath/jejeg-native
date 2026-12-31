@@ -1,4 +1,4 @@
-use crate::{config::Config, posture::State};
+use crate::{posture::State, settings::config::Config};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Reminder {

@@ -1,6 +1,9 @@
 use crate::{
-    config::{self, home},
     die, link,
+    settings::{
+        folders::{self, home},
+        login,
+    },
 };
 use std::{
     env, fs, io,
@@ -32,7 +35,7 @@ fn put(p: &Path, write: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
 }
 
 pub fn install() {
-    let (f, me) = (files(), config::program().unwrap_or_else(|e| die(e)));
+    let (f, me) = (files(), folders::program().unwrap_or_else(|e| die(e)));
     let window = link::window_program();
     let (opens, terminal) = if window.is_some() {
         (&f.window, false)
@@ -49,8 +52,8 @@ pub fn install() {
         }
         put(&f.icon, |p| fs::write(p, include_str!("icon.svg")))?;
         put(&f.entry, |p| fs::write(p, &entry))?;
-        if config::starts_at_login() {
-            config::login_with(&f.program)?;
+        if login::is_on() {
+            login::start(&f.program)?;
         }
         Ok::<_, io::Error>(())
     })();
@@ -78,7 +81,7 @@ pub fn uninstall() {
         return println!("Jejeg isn't installed.");
     }
     link::stop();
-    let gone = config::start_at_login(false).and_then(|_| {
+    let gone = login::set(false).and_then(|_| {
         [&f.entry, &f.icon, &f.window, &f.program]
             .into_iter()
             .filter(|p| p.exists())
@@ -89,7 +92,7 @@ pub fn uninstall() {
     }
     println!(
         "Removed. Your settings and statistics are still in {} and {}.",
-        config::config_dir().display(),
-        config::data_dir().display()
+        folders::config().display(),
+        folders::data().display()
     );
 }

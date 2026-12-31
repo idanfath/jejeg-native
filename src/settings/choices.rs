@@ -1,6 +1,9 @@
 use crate::{
-    config::{self, Blink, Config},
-    sound,
+    background::sound,
+    settings::{
+        config::{Blink, Config},
+        login,
+    },
 };
 
 const LOGIN: &str = "login";
@@ -133,7 +136,10 @@ pub fn window_rows(c: &Config) -> Vec<Row> {
         row(
             t.s_colours,
             "colours",
-            t.colours.into_iter().zip(config::COLOURS).collect(),
+            t.colours
+                .into_iter()
+                .zip(crate::settings::config::COLOURS)
+                .collect(),
             c.colours,
         ),
         row(
@@ -151,7 +157,7 @@ pub fn choose(r: &Row, i: usize) -> std::io::Result<()> {
     }
     let v = &r.choices[i].1;
     if r.key == LOGIN {
-        config::start_at_login(v == "on")
+        login::set(v == "on")
     } else {
         Config::set(r.key, v)
     }

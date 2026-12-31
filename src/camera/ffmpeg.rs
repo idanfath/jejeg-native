@@ -1,5 +1,4 @@
 use crate::die;
-
 use std::{
     os::unix::process::CommandExt,
     path::Path,

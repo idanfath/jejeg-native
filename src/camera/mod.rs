@@ -2,6 +2,7 @@ mod answers;
 mod ffmpeg;
 pub mod record;
 pub mod replay;
+pub mod webcams;
 
 use crate::vision::face::Frame;
 use std::{ffi::CString, io, ptr};

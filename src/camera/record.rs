@@ -1,5 +1,5 @@
+use super::ffmpeg::{ffmpeg, spawn};
 use crate::{camera::Camera, die, posture::Baseline};
-
 use std::{
     fs,
     io::Write,
@@ -8,8 +8,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     time::Instant,
 };
-
-use super::ffmpeg::{ffmpeg, spawn};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 

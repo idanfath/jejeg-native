@@ -1,6 +1,5 @@
 use crate::posture::State;
 
-
 pub struct Answer {
     pub t: f32,
     pub state: State,

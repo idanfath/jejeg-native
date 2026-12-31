@@ -1,18 +1,13 @@
+pub mod background;
 pub mod camera;
-pub mod config;
 pub mod install;
 pub mod link;
 pub mod posture;
-pub mod remind;
 pub mod settings;
-pub mod sound;
 pub mod stats;
+pub mod terminal;
 pub mod text;
-pub mod tray;
-pub mod tui;
-pub mod view;
 pub mod vision;
-pub mod watcher;
 
 pub fn die(e: impl std::fmt::Display) -> ! {
     eprintln!("jejeg: {e}");

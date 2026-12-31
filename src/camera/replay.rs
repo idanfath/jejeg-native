@@ -1,17 +1,17 @@
-use crate::{
-    cpu_time, die,
-    posture::blink::{self, Blinks},
-    posture::{features, Baseline, Session, State},
-    ram_mb,
-    vision::face::{Detector, Frame},
-};
-
-use std::{fs, io::Read, path::Path};
-
 use super::{
     answers::{compare, Answer},
     ffmpeg::decode,
 };
+use crate::{
+    cpu_time, die,
+    posture::{
+        blink::{self, Blinks},
+        features, Baseline, Session, State,
+    },
+    ram_mb,
+    vision::face::{Detector, Frame},
+};
+use std::{fs, io::Read, path::Path};
 
 fn halve(d: &[u8], w: usize, h: usize) -> Vec<u8> {
     let px = |x: usize, y: usize| d[y * w * 2 + x * 2] as u32;
