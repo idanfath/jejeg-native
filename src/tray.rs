@@ -164,10 +164,10 @@ pub fn run() {
     loop {
         let idle = paused || locked;
         if idle {
-            if watcher.take().is_some() { stats.save(); for k in ["posture", "blink", "twenty"] { notes.close(k); } }
-            remind = Reminders::new();
             now = plain(Kind::Paused, if paused { t.paused } else { t.locked }, t.webcam_off, &stats.day);
             out.show(&now, paused);
+            if watcher.take().is_some() { stats.save(); for k in ["posture", "blink", "twenty"] { notes.close(k); } }
+            remind = Reminders::new();
         }
         let fps = if out.wants_picture() { Some(15.0) } else { (!out.viewers.is_empty()).then_some(5.0) };
         if let Some(w) = &mut watcher { w.show = out.wants_picture(); }
@@ -183,7 +183,12 @@ pub fn run() {
                 continue;
             }
             Ok(Cmd::Closed) => { notes.show("tray", t.n_tray.0, t.n_tray.1); continue; }
-            Ok(Cmd::Pause) => { paused = !paused; retry = Duration::ZERO; continue; }
+            Ok(Cmd::Pause) => {
+                paused = !paused;
+                retry = Duration::ZERO;
+                if !paused && !locked { now = plain(Kind::Other, t.starting, "", &stats.day); out.show(&now, false); }
+                continue;
+            }
             Ok(Cmd::Locked(l)) => { locked = l; retry = Duration::ZERO; continue; }
             Ok(Cmd::Reload) => {
                 let new = Config::load().0;
@@ -198,8 +203,9 @@ pub fn run() {
                 continue;
             }
             Ok(Cmd::Calibrate) => {
-                watcher = None;
                 paused = false;
+                out.show(&plain(Kind::Other, t.calibrating, t.get_ready, &stats.day), false);
+                watcher = None;
                 let watched = !out.viewers.is_empty();
                 if !watched { notes.show("calibrate", t.n_get_ready.0, t.n_get_ready.1); }
                 let done = config::pick_webcam(None, &cfg.camera, t).and_then(|c| {
