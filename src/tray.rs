@@ -1,4 +1,4 @@
-use crate::{config::{self, Config}, die, link::{self, Cmd, Kind, Status}, posture::{slouch_reason, State}, remind::{Reminder, Reminders}, stats::{Day, Stats}, text::Text, watcher::{calibrate, Look, Watcher}};
+use crate::{config::{self, Config}, die, link::{self, Cmd, Kind, Status}, posture::{slouch_reason, State}, remind::{Reminder, Reminders}, sound, stats::{Day, Stats}, text::Text, watcher::{calibrate, Look, Watcher}};
 use ksni::{blocking::{Handle, TrayMethods}, menu::StandardItem, MenuItem};
 use std::{collections::HashMap, io::Write, os::unix::net::UnixStream, sync::mpsc::{channel, RecvTimeoutError, Sender}, thread, time::{Duration, Instant}};
 use futures_util::StreamExt;
@@ -234,7 +234,9 @@ pub fn run() {
         let (count, secs, rate) = w.session.blinks.as_ref().map_or((0, 0.0, None), |b| (b.times.len(), b.watched, b.rate()));
         stats.add(dt, state, (count - blinks.0) as f32, secs - blinks.1);
         blinks = (count, secs);
-        for r in remind.step(dt, state, rate, &cfg) {
+        let due = remind.step(dt, state, rate, &cfg);
+        if !due.is_empty() { sound::play(cfg.sound); }
+        for r in due {
             match r {
                 Reminder::Slouch => notes.send("posture", t.n_slouch.0, t.n_slouch.1, cfg.dnd),
                 Reminder::Tilt => notes.send("posture", t.n_tilt.0, t.n_tilt.1, cfg.dnd),

@@ -1,8 +1,8 @@
-use crate::{die, posture::Baseline, text::{self, Text}};
+use crate::{die, posture::Baseline, sound, text::{self, Text}};
 use std::{env, fs, path::PathBuf};
 
-fn home(var: &str, fallback: &str) -> PathBuf {
-    env::var_os(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(fallback))
+pub fn home(var: &str, fallback: &str) -> PathBuf {
+    Some(var).filter(|v| !v.is_empty()).and_then(env::var_os).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(fallback))
 }
 pub fn config_dir() -> PathBuf { home("XDG_CONFIG_HOME", ".config").join("jejeg") }
 pub fn data_dir() -> PathBuf { home("XDG_DATA_HOME", ".local/share").join("jejeg") }
@@ -21,7 +21,7 @@ impl Blink {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32, pub minimalist: bool, pub indonesian: bool, pub dnd: bool, pub tray: bool }
+pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32, pub minimalist: bool, pub indonesian: bool, pub dnd: bool, pub sound: &'static str, pub tray: bool }
 
 const DEFAULT: &str = "\
 # Jejeg settings. Easiest to change in `jejeg`, page 3. After changing them here, stop Jejeg and start it again.
@@ -44,6 +44,8 @@ theme = jejeg
 language = auto
 # show reminders even while Do Not Disturb is on (on / off)
 dnd = off
+# sound with every reminder: off, knock, bell, marimba or glass
+sound = bell
 # keep watching from the tray after the terminal screen is closed (on / off)
 tray = on
 ";
@@ -52,7 +54,7 @@ impl Config {
     pub fn text(&self) -> &'static Text { if self.indonesian { &text::ID } else { &text::EN } }
 
     pub fn parse(text: &str) -> (Config, Vec<String>) {
-        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0, minimalist: false, indonesian: text::system_is_indonesian(), dnd: false, tray: true };
+        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0, minimalist: false, indonesian: text::system_is_indonesian(), dnd: false, sound: "bell", tray: true };
         let mut bad = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (k, v) = line.split_once('=').map_or((line, ""), |(k, v)| (k.trim(), v.trim()));
@@ -66,6 +68,7 @@ impl Config {
                 "twenty" => on.map(|x| c.twenty = x).is_some(),
                 "tray" => on.map(|x| c.tray = x).is_some(),
                 "dnd" => on.map(|x| c.dnd = x).is_some(),
+                "sound" => sound::NAMES.iter().find(|n| **n == v).map(|n| c.sound = n).is_some(),
                 "language" => match v { "en" => { c.indonesian = false; true } "id" => { c.indonesian = true; true } "auto" => { c.indonesian = text::system_is_indonesian(); true } _ => false },
                 "theme" => match v { "jejeg" => { c.minimalist = false; true } "minimalist" => { c.minimalist = true; true } _ => false },
                 "blink" => Blink::parse(v).map(|x| c.blink = x).is_some(),
@@ -148,10 +151,20 @@ pub fn load_calibration(cam: &Webcam) -> Option<Baseline> {
 fn login_file() -> PathBuf { home("XDG_CONFIG_HOME", ".config").join("autostart/jejeg.desktop") }
 pub fn starts_at_login() -> bool { login_file().exists() }
 
+pub fn program() -> std::io::Result<PathBuf> {
+    let p = env::current_exe()?;
+    Ok(p.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(PathBuf::from).unwrap_or(p))
+}
+
 pub fn start_at_login(on: bool) -> std::io::Result<()> {
     let p = login_file();
     if !on { return if p.exists() { fs::remove_file(&p) } else { Ok(()) }; }
-    let text = format!("[Desktop Entry]\nType=Application\nName=Jejeg\nComment=Posture reminders\nExec=\"{}\" run\n", env::current_exe()?.display());
+    login_with(&program()?)
+}
+
+pub fn login_with(program: &std::path::Path) -> std::io::Result<()> {
+    let p = login_file();
+    let text = format!("[Desktop Entry]\nType=Application\nName=Jejeg\nComment=Posture reminders\nExec=\"{}\" run\n", program.display());
     fs::create_dir_all(p.parent().unwrap())?;
     fs::write(&p, text)
 }
@@ -186,7 +199,7 @@ mod tests {
         assert!(old.starts_with("# mine\nblink = off\n# look") && old.ends_with("\ntheme = minimalist\n"));
         let (c, bad) = Config::parse(&with(DEFAULT, "tray", "off"));
         assert!(!c.tray && bad.is_empty());
-        let (c, bad) = Config::parse("language = id\ndnd = on\nlanguage = xx");
-        assert!(c.indonesian && c.dnd && bad == ["language = xx"]);
+        let (c, bad) = Config::parse("language = id\ndnd = on\nlanguage = xx\nsound = glass\nsound = loud");
+        assert!(c.indonesian && c.dnd && c.sound == "glass" && bad == ["language = xx", "sound = loud"]);
     }
 }

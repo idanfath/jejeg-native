@@ -3,7 +3,7 @@ use std::{env, fs, io::{self, BufRead, BufReader, Write}, os::unix::{net::{UnixL
 
 pub enum Cmd { Pause, Locked(bool), Calibrate, Quit, Reload, Viewer(UnixStream) }
 
-fn dir() -> PathBuf { env::var_os("XDG_RUNTIME_DIR").map_or_else(|| format!("/run/user/{}", unsafe { libc::getuid() }).into(), PathBuf::from) }
+pub fn dir() -> PathBuf { env::var_os("XDG_RUNTIME_DIR").map_or_else(|| format!("/run/user/{}", unsafe { libc::getuid() }).into(), PathBuf::from) }
 fn socket() -> PathBuf { dir().join("jejeg.sock") }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -59,7 +59,7 @@ pub fn send(mut s: &UnixStream, cmd: &str) -> bool { s.write_all(format!("{cmd}\
 pub fn start() -> UnixStream {
     let log = dir().join("jejeg.log");
     let err = fs::File::create(&log).unwrap_or_else(|e| die(format!("{}: {e}", log.display())));
-    let mut c = Command::new(env::current_exe().unwrap_or_else(|e| die(e)));
+    let mut c = Command::new(crate::config::program().unwrap_or_else(|e| die(e)));
     c.args(["run", "--foreground"]).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(err);
     unsafe { c.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }); }
     let mut child = c.spawn().unwrap_or_else(|e| die(e));

@@ -7,6 +7,7 @@ recorded unless you run `jejeg record`.
     ./target/release/jejeg              # the screen: live posture, summary, settings
     ./target/release/jejeg run          # background only: an icon in the top bar, reminders as notifications
     ./target/release/jejeg stop         # stop it completely
+    ./target/release/jejeg install      # for this user: the `jejeg` command and an app menu entry; again to update
     ./target/release/jejeg help         # everything else
 
 One background process owns the webcam. `jejeg` starts it if needed and shows what it sees; closing the screen leaves
@@ -17,7 +18,8 @@ In the background it reminds you to sit up after 30 seconds of slouching or tilt
 your eyes every 20 minutes, and, if blink counting is on, to blink more. The webcam is off while paused or while the
 screen is locked. Do Not Disturb hides the reminders, unless "In Do Not Disturb" is on. `jejeg autostart on` starts it at login.
 
-Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily statistics in `~/.local/share/jejeg/days`.
+Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily statistics in `~/.local/share/jejeg/days`
+(today by the minute in `today`).
 
 - `src/net.rs`: BlazeFace (MediaPipe's small face detector, Apache 2.0), hand-written, no ML library
 - `src/face.rs`: frame to face points, zooming in on the last known face
@@ -30,6 +32,8 @@ Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily sta
 - `src/view.rs`: the outline picture of `jejeg --picture` (needs 48x26), for testing
 - `src/tray.rs`: background mode, tray icon, notifications, screen lock
 - `src/remind.rs`, `src/stats.rs`, `src/config.rs`: reminder rules, daily totals, settings and webcams
+- `src/sound.rs`: the four reminder chimes of JejegApp, calculated; played by pw-play, paplay or aplay
+- `src/install.rs`: `jejeg install` and `jejeg uninstall`
 - `src/watcher.rs`: camera + detection + pace, shared by the background process and the testing views
 - `src/record.rs`: record and replay
 - `src/camera.rs`: V4L2 webcam

@@ -2,12 +2,14 @@ mod blink;
 mod camera;
 mod config;
 mod face;
+mod install;
 mod link;
 mod mesh;
 mod net;
 mod posture;
 mod record;
 mod remind;
+mod sound;
 mod stats;
 mod text;
 mod tray;
@@ -32,6 +34,8 @@ and nothing is recorded unless you run `jejeg record`.
   jejeg config       where the settings are, and what they are now
   jejeg cameras [N]  list the webcams, or choose number N
   jejeg autostart    show whether it starts at login; add on or off to change it
+  jejeg install      add the `jejeg` command and an app menu entry; run it again to update
+  jejeg uninstall    remove those; settings and statistics stay
 
 For testing (these use the webcam themselves, so `jejeg stop` first):
   jejeg record       save webcam video for testing (3 minutes, on this PC only)
@@ -78,6 +82,8 @@ fn main() {
                 None => { link::start(); println!("Jejeg is watching: look for the dot in the top bar. `jejeg` opens the screen, `jejeg stop` ends it."); }
             },
             "stop" => return println!("{}", if link::stop() { Config::load().0.text().stopped } else { "Jejeg isn't running." }),
+            "install" => return install::install(),
+            "uninstall" => return install::uninstall(),
             "stats" => return stats::print(),
             "autostart" => return config::autostart(args.next()),
             "cameras" => return cameras(args.next()),

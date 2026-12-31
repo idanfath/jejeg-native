@@ -42,23 +42,53 @@ pub fn week() -> Vec<(usize, i32, Option<Day>)> {
 fn path() -> PathBuf { data_dir().join("days") }
 fn load() -> Vec<Day> { fs::read_to_string(path()).unwrap_or_default().lines().filter_map(Day::parse).collect() }
 
-pub struct Stats { pub day: Day }
+const MINUTES: usize = 1440;
+
+fn timeline_path() -> PathBuf { data_dir().join("today") }
+
+pub fn timeline() -> Vec<u8> {
+    let text = fs::read_to_string(timeline_path()).unwrap_or_default();
+    match text.trim_end().split_once(' ') { Some((d, t)) if d == today() && t.len() == MINUTES => t.into(), _ => vec![b'.'; MINUTES] }
+}
+
+fn minute() -> usize {
+    unsafe {
+        let (now, mut t) = (libc::time(std::ptr::null_mut()), std::mem::zeroed());
+        libc::localtime_r(&now, &mut t);
+        (t.tm_hour * 60 + t.tm_min) as usize
+    }
+}
+
+fn write(p: PathBuf, text: String) {
+    let tmp = p.with_extension("new");
+    if let Err(e) = fs::create_dir_all(data_dir()).and_then(|_| fs::write(&tmp, text)).and_then(|_| fs::rename(&tmp, &p)) { eprintln!("statistics not saved: {e}"); }
+}
+
+pub struct Stats { pub day: Day, line: Vec<u8>, minute: usize, now: (f32, f32, f32) }
 
 impl Stats {
-    pub fn new() -> Self { let d = today(); Stats { day: load().into_iter().find(|x| x.date == d).unwrap_or(Day { date: d, ..Day::default() }) } }
+    pub fn new() -> Self { let d = today(); Stats { day: load().into_iter().find(|x| x.date == d).unwrap_or(Day { date: d, ..Day::default() }), line: timeline(), minute: 0, now: Default::default() } }
 
     pub fn add(&mut self, dt: f32, state: State, blinks: f32, blink_secs: f32) {
         *match state { State::Upright => &mut self.day.upright, State::Slouch => &mut self.day.slouch, State::Lean => &mut self.day.tilted, State::Away => &mut self.day.away } += dt;
         self.day.blinks += blinks;
         self.day.blink_secs += blink_secs;
+        self.mark(minute(), dt, state);
+    }
+
+    fn mark(&mut self, minute: usize, dt: f32, state: State) {
+        if minute < self.minute { self.save(); }
+        if minute != self.minute { (self.minute, self.now) = (minute, Default::default()); }
+        let (up, bent, away) = &mut self.now;
+        *match state { State::Upright => up, State::Slouch | State::Lean => bent, State::Away => away } += dt;
+        self.line[minute] = if self.now.1 >= 20.0 { b's' } else if self.now.0 >= self.now.2 { b'u' } else { b'a' };
     }
 
     pub fn save(&mut self) {
         let mut all = load();
         match all.iter_mut().find(|d| d.date == self.day.date) { Some(d) => *d = self.day.clone(), None => all.push(self.day.clone()) }
-        let (p, tmp) = (path(), path().with_extension("new"));
-        let text: String = all.iter().map(|d| d.line() + "\n").collect();
-        if let Err(e) = fs::create_dir_all(data_dir()).and_then(|_| fs::write(&tmp, text)).and_then(|_| fs::rename(&tmp, &p)) { eprintln!("statistics not saved: {e}"); }
+        write(path(), all.iter().map(|d| d.line() + "\n").collect());
+        write(timeline_path(), format!("{} {}\n", self.day.date, String::from_utf8_lossy(&self.line)));
         if self.day.date != today() { *self = Stats::new(); }
     }
 }
@@ -82,6 +112,9 @@ mod tests {
         let d = Day { date: "2026-12-31".into(), upright: 3600.0, slouch: 1200.0, tilted: 0.0, away: 60.0, blinks: 40.0, blink_secs: 300.0 };
         assert_eq!(Day::parse(&d.line()), Some(d.clone()));
         assert_eq!((d.summary(&EN), d.summary(&crate::text::ID)), ("1 h 20 min, 75% upright".into(), "1 jam 20 mnt, 75% tegak".into()));
+        let mut s = Stats { day: d, line: vec![b'.'; MINUTES], minute: 0, now: Default::default() };
+        for (m, secs, state) in [(600, 41.0, State::Upright), (600, 19.0, State::Slouch), (601, 40.0, State::Upright), (601, 20.0, State::Lean), (603, 9.0, State::Away)] { s.mark(m, secs, state); }
+        assert_eq!(&s.line[599..605], b".us.a.");
         assert_eq!(Day::parse("2026-12-31 1 2"), None);
         let (a, b) = (date(0), date(1));
         assert!((b.1 + 1) % 7 == a.1 && b.0 < a.0);

@@ -1,5 +1,5 @@
-use crate::{config::{self, Blink, Config}, die, link::{self, Kind, Status}, stats, text::{self, Text}};
-use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::net::UnixStream}, sync::atomic::{AtomicBool, Ordering}};
+use crate::{config::{self, Blink, Config}, die, link::{self, Kind, Status}, sound, stats, text::{self, Text}};
+use std::{io::{Read, Write}, os::{fd::AsRawFd, unix::net::UnixStream}, sync::atomic::{AtomicBool, Ordering}, time::Instant};
 
 type Ink = (u32, u8);
 const FLUID: Ink = (0xCFE33B, 185);
@@ -87,8 +87,38 @@ fn monitor(l: Look, s: &Status) -> Vec<String> {
 
 type Week = Vec<(usize, i32, Option<stats::Day>)>;
 
-fn summary(l: Look, week: &Week) -> Vec<String> {
-    let mut o = vec![grey(&format!("{:8}{:29}{}", l.t.day, l.t.upright_col, l.t.watched))];
+fn timeline(l: Look, line: &[u8], w: usize) -> [String; 2] {
+    let watched = |m: &u8| *m != b'.';
+    let (Some(first), Some(last)) = (line.iter().position(watched), line.iter().rposition(watched)) else { return [grey(l.t.nothing_yet), String::new()] };
+    let fit = [(1, 15), (2, 30), (5, 60), (10, 120), (15, 180), (30, 360)].map(|(step, label)| (step, label, first / label * label, (last / label + 1) * label));
+    let (step, label, from, to) = *fit.iter().find(|(step, _, from, to)| (to - from) / step <= w).unwrap_or(&fit[5]);
+    let (mut track, mut hours) = (String::new(), String::new());
+    for m in (from..to).step_by(step) {
+        let n = |c: u8| line[m..m + step].iter().filter(|x| **x == c).count();
+        let (up, bent, away) = (n(b'u'), n(b's'), n(b'a'));
+        let (solid, thin) = if l.min { ("━", "─") } else { ("▆", "▁") };
+        track += &match () {
+            _ if up + bent + away == 0 => " ".into(),
+            _ if bent * 3 >= up + bent + away => red(solid),
+            _ if up < away => grey(thin),
+            _ if l.min => solid.into(),
+            _ => l.ink(TAPE, solid),
+        };
+        if m % label == 0 { hours += &format!("{:w$}", format!("{:02}:{:02}", m / 60, m % 60), w = label / step); }
+    }
+    [track, grey(hours.trim_end())]
+}
+
+fn summary(l: Look, week: &Week, line: &[u8], w: usize) -> Vec<String> {
+    let mut o = Vec::new();
+    if let Some((_, _, Some(d))) = week.last() {
+        let row = |k: &str, v: String| format!("{} {v}", grey(k));
+        o.push(format!("{}   {}   {}", bold(l.t.today), row(l.t.slouching_row, stats::time(d.slouch, l.t)), row(l.t.tilted_row, stats::time(d.tilted, l.t))));
+        if d.blink_secs >= 60.0 { o.push(row(l.t.blinks, format!("{:.0} {}", d.blinks / d.blink_secs * 60.0, l.t.per_min))); }
+    } else { o.push(bold(l.t.today)); }
+    o.extend(timeline(l, line, w));
+    o.push(String::new());
+    o.push(grey(&format!("{:8}{:29}{}", l.t.day, l.t.upright_col, l.t.watched)));
     for (i, (wday, mday, day)) in week.iter().enumerate() {
         let name = format!("{:8}", format!("{} {mday}", l.t.days[*wday]));
         let name = if i + 1 == week.len() { bold(&name) } else { name };
@@ -101,11 +131,6 @@ fn summary(l: Look, week: &Week) -> Vec<String> {
                 format!("{name}{bar}  {:>3.0}%    {}", up * 100.0, grey(&stats::time(d.seen(), l.t)))
             }
         });
-    }
-    if let Some((_, _, Some(d))) = week.last() {
-        let row = |k: &str, v: String| format!("{}{v}", grey(&format!("{k:11}")));
-        o.extend([String::new(), bold(l.t.today), row(l.t.slouching_row, stats::time(d.slouch, l.t)), row(l.t.tilted_row, stats::time(d.tilted, l.t)),
-            row(l.t.blinks, if d.blink_secs >= 60.0 { format!("{:.0} {}", d.blinks / d.blink_secs * 60.0, l.t.per_min) } else { "—".into() })]);
     }
     o
 }
@@ -122,6 +147,7 @@ fn rows(c: &Config, webcams: &[String], login: bool) -> Vec<Row> {
     let on = |b: bool| if b { "on" } else { "off" }.to_string();
     let either: &[(&str, &str)] = &[(t.on, "on"), (t.off, "off")];
     let (s15, s30) = (format!("15 {}", t.second), format!("30 {}", t.second));
+    let sounds: Vec<(&str, &str)> = t.sounds.into_iter().zip(sound::NAMES).collect();
     let [relaxed, normal, strict] = t.sensitivities;
     let cams: Vec<(&str, &str)> = webcams.iter().map(|w| (w.split(": ").next().filter(|s| webcams.iter().filter(|o| o.starts_with(*s)).count() == 1).unwrap_or(w), w.as_str())).collect();
     let cam = if c.camera.is_empty() { webcams.first().cloned().unwrap_or_else(|| t.no_webcam.into()) } else { c.camera.clone() };
@@ -135,6 +161,7 @@ fn rows(c: &Config, webcams: &[String], login: bool) -> Vec<Row> {
         row(t.s_blink, "blink", &[(t.off, "off"), (t.sampled, "60/300"), (t.always, "on")], blink),
         row(t.s_breaks, "twenty", either, on(c.twenty)),
         row(t.s_dnd, "dnd", either, on(c.dnd)),
+        row(t.s_sound, "sound", &sounds, c.sound.into()),
         row(t.s_tray, "tray", either, on(c.tray)),
         row(t.s_login, LOGIN, either, on(login)),
     ]
@@ -163,7 +190,7 @@ fn settings(l: Look, rows: &[Row], at: usize, note: &str) -> Vec<String> {
 #[derive(PartialEq, Debug)]
 enum Click { Nothing, Key(char), Setting(usize, Option<usize>) }
 
-struct Ui { look: Look, s: Option<Status>, page: usize, rows: Vec<Row>, at: usize, week: Week, note: String }
+struct Ui { look: Look, s: Option<Status>, page: usize, rows: Vec<Row>, at: usize, week: Week, line: Vec<u8>, note: String }
 
 impl Ui {
     fn dial_fits(&self, w: usize, h: usize) -> (bool, bool) {
@@ -198,7 +225,7 @@ impl Ui {
                     [side, vec![String::new()], text].concat()
                 } else { text }
             }
-            (1, _) => summary(l, &self.week),
+            (1, _) => summary(l, &self.week, &self.line, wide),
             _ => settings(l, &self.rows, self.at, &self.note),
         };
         body.resize(tall, String::new());
@@ -261,6 +288,7 @@ impl Ui {
         let v = &r.choices[i].1;
         let done = if r.key == LOGIN { config::start_at_login(v == "on") } else { Config::set(r.key, v) };
         self.note = done.err().map_or(String::new(), |e| format!("{}: {e}", self.look.t.not_saved));
+        if r.key == "sound" { sound::play(sound::NAMES[i]); }
         link::send(bg, "reload");
         self.refresh();
     }
@@ -348,9 +376,10 @@ pub fn run(first: Option<&str>) {
     if let Some(c) = first { link::send(&bg, c); }
     let term = Term::open();
     let exact = std::env::var("COLORTERM").is_ok_and(|v| v == "truecolor" || v == "24bit");
-    let mut ui = Ui { look: Look { exact, light: Term::is_light(), min: false, t: &text::EN }, s: None, page: 0, rows: Vec::new(), at: 0, week: stats::week(), note: String::new() };
+    let mut ui = Ui { look: Look { exact, light: Term::is_light(), min: false, t: &text::EN }, s: None, page: 0, rows: Vec::new(), at: 0, week: stats::week(), line: stats::timeline(), note: String::new() };
     ui.refresh();
     let (mut got, mut shown) = (Vec::new(), Vec::new());
+    let mut read = Instant::now();
     let end = 'main: loop {
         let (w, h) = Term::size();
         let now = ui.draw(w, h);
@@ -383,6 +412,7 @@ pub fn run(first: Option<&str>) {
                     if d.2.as_ref().is_some_and(|d| d.date != s.day.date) { ui.week = stats::week(); }
                     if let Some(d) = ui.week.last_mut() { d.2 = Some(s.day.clone()); }
                 }
+                if ui.page == 1 && read.elapsed().as_secs() >= 5 { (ui.line, read) = (stats::timeline(), Instant::now()); }
                 ui.s = Some(s);
             }
         }
@@ -400,8 +430,8 @@ pub fn run(first: Option<&str>) {
             match k {
                 Key::Char('q' | '\x03') => break 'main End::Close,
                 Key::Char('Q') => break 'main End::Stop,
-                Key::Char(c @ '1'..='3') => ui.page = c as usize - '1' as usize,
-                Key::Char('\t') => ui.page = (ui.page + 1) % 3,
+                Key::Char(c @ '1'..='3') => { ui.page = c as usize - '1' as usize; ui.line = stats::timeline(); }
+                Key::Char('\t') => { ui.page = (ui.page + 1) % 3; ui.line = stats::timeline(); }
                 Key::Char('p') if ui.page == 0 => { link::send(&bg, "pause"); }
                 Key::Char('c') if ui.page == 0 => { link::send(&bg, "calibrate"); }
                 Key::Up if ui.page == 2 => { ui.at = (ui.at + ui.rows.len() - 1) % ui.rows.len(); ui.note.clear(); }
@@ -431,7 +461,7 @@ mod tests {
     fn ui(min: bool, page: usize, s: Status) -> Ui { ui_in("en", min, page, s) }
     fn ui_in(language: &str, min: bool, page: usize, s: Status) -> Ui {
         let c = Config::parse(&format!("slouch_after = 45\ncamera = HD: HD\nlanguage = {language}")).0;
-        Ui { look: Look { exact: true, light: false, min, t: c.text() }, s: Some(s), page, rows: rows(&c, &["HD: HD".into()], false), at: 0, week: stats::week(), note: String::new() }
+        Ui { look: Look { exact: true, light: false, min, t: c.text() }, s: Some(s), page, rows: rows(&c, &["HD: HD".into()], false), at: 0, week: stats::week(), line: stats::timeline(), note: String::new() }
     }
     fn status(slump: f32, side: bool) -> Status {
         let day = stats::Day { date: "2026-12-31".into(), upright: 5400.0, slouch: 1800.0, ..Default::default() };
@@ -488,6 +518,25 @@ mod tests {
         let keys = |t: &Text| [t.k_close, t.k_stop, t.k_calibrate, t.k_pause, t.k_resume].map(|k| k.as_bytes()[0]);
         assert_eq!(keys(&text::EN), keys(&text::ID));
         assert_eq!(keys(&text::EN), *b"qQcpp");
+    }
+
+    #[test]
+    fn timeline_fits_and_lines_up_with_its_hours() {
+        let l = Look { exact: true, light: false, min: true, t: &text::EN };
+        let mut day = vec![b'.'; 1440];
+        assert_eq!(bare(&timeline(l, &day, 60)[0]), "nothing yet");
+        day[9 * 60 + 20..11 * 60].fill(b'u');
+        day[10 * 60..10 * 60 + 10].fill(b's');
+        day[10 * 60 + 30..10 * 60 + 50].fill(b'a');
+        let [track, hours] = timeline(l, &day, 60);
+        assert_eq!(bare(&hours), "09:00          09:30          10:00          10:30");
+        assert_eq!(bare(&track), " ".repeat(10) + &"━".repeat(35) + &"─".repeat(10) + &"━".repeat(5));
+        assert_eq!(track.matches("\x1b[91m").count(), 5);
+        day.fill(b'u');
+        for w in [48, 60, 78] { assert!(bare(&timeline(l, &day, w)[0]).chars().count() <= w); }
+        let full = stats::Day { upright: 9e4, slouch: 9e4, tilted: 9e4, blinks: 900.0, blink_secs: 900.0, ..Default::default() };
+        let page = summary(Look { t: &text::ID, ..l }, &vec![(0, 31, Some(full)); 7], &day, 60);
+        assert!(page.len() <= 13 && page.iter().all(|l| bare(l).chars().count() <= 60), "{page:?}");
     }
 
     #[test]
