@@ -1,26 +1,8 @@
-mod blink;
-mod camera;
-mod config;
-mod face;
-mod install;
-mod link;
-mod mesh;
-mod net;
-mod posture;
-mod record;
-mod remind;
-mod sound;
-mod stats;
-mod text;
-mod tray;
-mod tui;
-mod view;
-mod watcher;
-
+use jejeg::{cpu_time, die, ram_mb, camera, config, face, install, link, net, posture, record, stats, text, tray, tui, view, watcher};
 use config::{Blink, Config};
 use face::Detector;
 use posture::{features, Baseline};
-use std::{env, fs, io::{IsTerminal, Write}, path::PathBuf, process::exit, thread::sleep, time::Instant};
+use std::{env, fs, io::{IsTerminal, Write}, path::PathBuf, thread::sleep, time::Instant};
 use watcher::{Look, Watcher};
 
 const HELP: &str = "jejeg: watches your posture through the webcam. Nothing is sent anywhere,
@@ -52,8 +34,6 @@ For testing (these use the webcam themselves, so `jejeg stop` first):
   --save             replay: make this run the new base
   --seconds N        stop after N seconds
   --device PATH      camera, instead of the one in the settings";
-
-fn die(e: impl std::fmt::Display) -> ! { eprintln!("jejeg: {e}"); exit(1) }
 
 fn main() {
     let (mut cmd, mut fps, mut line, mut save_base, mut seconds, mut device) = (String::new(), None, false, false, None, None);
@@ -210,13 +190,4 @@ fn detect_files(files: impl Iterator<Item = String>) {
     }
 }
 
-fn ram_mb() -> f32 {
-    let pages = fs::read_to_string("/proc/self/statm").ok().and_then(|s| s.split(' ').nth(1)?.parse::<f32>().ok()).unwrap_or(0.0);
-    pages * unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as f32 / 1048576.0
-}
 
-fn cpu_time() -> f32 {
-    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
-    t.tv_sec as f32 + t.tv_nsec as f32 / 1e9
-}

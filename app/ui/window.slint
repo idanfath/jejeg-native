@@ -1,0 +1,140 @@
+import { Palette } from "std-widgets.slint";
+import "../fonts/word.ttf";
+import "../fonts/number.ttf";
+import "../fonts/text.ttf";
+import "../fonts/strong.ttf";
+
+global Look {
+    in property <bool> min;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> bg: min ? (dark ? #1e1f21 : #fafafa) : (dark ? #3b4046 : #d9dcde);
+    out property <color> bg2: min ? (dark ? #303236 : #e6e7e8) : (dark ? #33373c : #cdd1d4);
+    out property <color> ink: dark ? #e4e6e7 : #1c1b19;
+    out property <color> ink2: min ? (dark ? #a3a7ab : #63676b) : (dark ? #b4b9bd : #4a4d50);
+    out property <color> red: dark ? #ff5a4e : #c81f18;
+    out property <string> text: min ? "" : "Jejeg Text";
+    out property <string> strong: min ? "" : "Jejeg Strong";
+    out property <string> number: min ? "" : "Jejeg Number";
+}
+
+component Label inherits Text { color: Look.ink; font-family: Look.text; font-size: 14px; }
+
+component Dot inherits Rectangle {
+    in property <length> size;
+    in property <length> cx: 136px;
+    in property <length> cy: 136px;
+    width: size; height: size; x: cx - size / 2; y: cy - size / 2; border-radius: size / 2;
+}
+
+component Level inherits Rectangle {
+    in property <bool> on;
+    in property <bool> out;
+    in property <float> slump;
+    in property <float> lean;
+    private property <color> mark: out ? #c81f18 : #1c1b19;
+    width: 272px; height: 272px;
+    Dot { size: 270px; background: Look.bg2; border-width: 1.5px; border-color: Look.ink; }
+    Dot { size: 252px; background: on ? #cfe33b : #8a9096; border-width: 2px; border-color: Look.ink; }
+    Rectangle { width: 2px; height: 16px; y: 14px; background: #1c1b19; }
+    Rectangle { width: 2px; height: 16px; y: parent.height - 30px; background: #1c1b19; }
+    Rectangle { width: 16px; height: 2px; x: 14px; background: #1c1b19; }
+    Rectangle { width: 16px; height: 2px; x: parent.width - 30px; background: #1c1b19; }
+    for i in 64: Dot {
+        size: 2.5px; background: mark;
+        cx: 136px + 91px * cos(i * 5.625deg); cy: 136px + 91px * sin(i * 5.625deg);
+    }
+    Dot { size: 54px; border-width: 2px; border-color: #1c1b19; }
+    if on: Dot {
+        size: 44px; background: #f6f8e4; border-width: 2px; border-color: mark;
+        cx: 136px + 65px * lean; cy: 136px + 65px * slump;
+        animate cx, cy { duration: 200ms; }
+    }
+}
+
+component Meter inherits HorizontalLayout {
+    in property <string> name;
+    in property <float> value;
+    in property <string> note;
+    in property <bool> judged;
+    height: 28px; spacing: 12px;
+    Label { text: name; width: 64px; vertical-alignment: center; }
+    if judged: Rectangle {
+        horizontal-stretch: 1;
+        Rectangle { height: 8px; background: Look.bg2; border-radius: 2px; }
+        Rectangle { x: 0; height: 8px; width: parent.width * clamp(value / 2, 0, 1); background: value > 1 ? Look.red : Look.ink; border-radius: 2px; animate width { duration: 200ms; } }
+        Rectangle { width: 2px; height: 16px; background: Look.ink; }
+    }
+    Label { text: note; color: Look.ink2; vertical-alignment: center; horizontal-stretch: judged ? 0 : 1; width: judged ? 72px : self.preferred-width; horizontal-alignment: judged ? right : left; }
+}
+
+component Figure inherits VerticalLayout {
+    in property <string> name;
+    in property <string> value;
+    horizontal-stretch: 1; preferred-width: 0px;
+    Label { text: name; font-size: 13px; color: Look.ink2; }
+    Label { text: value; font-family: Look.number; font-size: Look.min ? 20px : 28px; }
+}
+
+component Button inherits Rectangle {
+    in property <string> text;
+    in property <bool> main;
+    callback clicked;
+    height: 40px; width: label.preferred-width + 36px; border-radius: 20px;
+    border-width: focus.has-focus ? 3px : 2px; border-color: Look.ink;
+    background: main ? Look.ink : area.has-hover ? Look.bg2 : transparent;
+    accessible-role: button; accessible-label: text; accessible-action-default => { clicked(); }
+    label := Label { text: root.text; font-family: Look.strong; color: main ? Look.bg : Look.ink; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        key-pressed(e) => { if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; } return reject; }
+    }
+}
+
+export component App inherits Window {
+    in property <bool> minimalist <=> Look.min;
+    in property <bool> on;
+    in property <bool> out;
+    in property <bool> side;
+    in property <float> slump;
+    in property <float> lean;
+    in property <string> state;
+    in property <string> why;
+    in property <string> slouch-name; in property <string> slouch-note;
+    in property <string> tilt-name; in property <string> tilt-note;
+    in property <string> blinks-name; in property <string> blinks;
+    in property <string> upright-name; in property <string> upright;
+    in property <string> break-name; in property <string> break;
+    in property <string> pause-text; in property <string> calibrate-text;
+    callback pause; callback calibrate;
+
+    title: "Jejeg";
+    background: Look.bg;
+    preferred-width: Look.min ? 480px : 760px; preferred-height: Look.min ? 340px : 400px;
+    min-width: Look.min ? 420px : 700px; min-height: Look.min ? 320px : 370px;
+    default-font-family: Look.text;
+
+    HorizontalLayout {
+        padding: 32px; spacing: 40px;
+        if !Look.min: VerticalLayout { alignment: center; horizontal-stretch: 0; Level { on: root.on; out: root.out; slump: root.slump; lean: root.lean; } }
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1;
+            Label { text: state; font-family: Look.min ? "" : "Jejeg Word"; font-weight: Look.min ? 600 : 400; font-size: Look.min ? 28px : state.character-count > 12 ? 46px : 72px; height: Look.min ? 40px : 88px; overflow: elide; vertical-alignment: center; color: root.out ? Look.red : Look.ink; }
+            Label { text: why; font-size: 15px; color: Look.ink2; height: 40px; overflow: elide; }
+            Meter { name: slouch-name; note: slouch-note; value: slump; judged: true; }
+            Meter { name: tilt-name; note: tilt-note; value: abs(lean); judged: !root.side; }
+            Rectangle { height: 16px; }
+            Rectangle { height: Look.min ? 1px : 2px; background: Look.min ? Look.bg2 : Look.ink; }
+            HorizontalLayout {
+                padding-top: 12px; padding-bottom: 20px; spacing: 12px;
+                Figure { name: blinks-name; value: blinks; }
+                Figure { name: upright-name; value: upright; }
+                Figure { name: break-name; value: break; }
+            }
+            HorizontalLayout {
+                spacing: 8px; alignment: start;
+                Button { text: pause-text; main: true; clicked => { root.pause(); } }
+                Button { text: calibrate-text; clicked => { root.calibrate(); } }
+            }
+        }
+    }
+}

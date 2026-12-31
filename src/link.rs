@@ -59,7 +59,7 @@ pub fn send(mut s: &UnixStream, cmd: &str) -> bool { s.write_all(format!("{cmd}\
 pub fn start() -> UnixStream {
     let log = dir().join("jejeg.log");
     let err = fs::File::create(&log).unwrap_or_else(|e| die(format!("{}: {e}", log.display())));
-    let mut c = Command::new(crate::config::program().unwrap_or_else(|e| die(e)));
+    let mut c = Command::new(crate::config::program().unwrap_or_else(|e| die(e)).with_file_name("jejeg"));
     c.args(["run", "--foreground"]).current_dir("/").stdin(Stdio::null()).stdout(Stdio::null()).stderr(err);
     unsafe { c.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }); }
     let mut child = c.spawn().unwrap_or_else(|e| die(e));

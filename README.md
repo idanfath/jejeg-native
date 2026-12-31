@@ -32,6 +32,8 @@ Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily sta
 - `src/view.rs`: the outline picture of `jejeg --picture` (needs 48x26), for testing
 - `src/tray.rs`: background mode, tray icon, notifications, screen lock
 - `src/remind.rs`, `src/stats.rs`, `src/config.rs`: reminder rules, daily totals, settings and webcams
+- `app/`: the window (trial, only the live page), a program of its own; `cargo build --release --workspace`. Made with Slint
+  (GPLv3, or free of charge if the app credits it); font: Archivo (OFL)
 - `src/sound.rs`: the four reminder chimes of JejegApp, calculated; played by pw-play, paplay or aplay
 - `src/install.rs`: `jejeg install` and `jejeg uninstall`
 - `src/watcher.rs`: camera + detection + pace, shared by the background process and the testing views
