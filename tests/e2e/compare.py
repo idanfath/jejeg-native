@@ -232,10 +232,10 @@ def test_window(pair, theme, language, scheme):
 
 
 def tab_places(picture):
-    bar = np.asarray(picture.convert("L")).astype(int)[16:34, 100:640]
+    bar = np.asarray(picture.convert("L")).astype(int)[16:34, 80:640]
     ink = (abs(bar - bar[0, 0]) > 60).any(axis=0)
     starts = [x for x in range(12, len(ink)) if ink[x] and not ink[x - 12 : x].any()]
-    return list(zip(("monitor", "summary", "settings", "about"), ((100 + x + 10, 25) for x in starts[-4:])))
+    return list(zip(("monitor", "summary", "settings", "about"), ((80 + x + 10, 25) for x in starts[-4:])))
 
 
 @pytest.mark.parametrize("theme, language", LOOKS)

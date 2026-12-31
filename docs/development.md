@@ -9,8 +9,16 @@ To release, raise `version` in `Cargo.toml` and push a tag like `v0.1.1`. GitHub
 
 ## Structure
 
-- `src/`: the `jejeg` command, with the background process and the terminal screen. One background process owns the
-  webcam. The terminal screen and the window connect to it through a local socket
+- `src/`: the `jejeg` command. One background process owns the webcam. The terminal screen and the window connect to it
+  through a local socket
+  - `camera/`: webcam, recordings
+  - `vision/`: face models
+  - `posture/`: slouching, tilting, blinks
+  - `background/`: the background process, with tray icon, reminders and sounds
+  - `terminal/`: the terminal screen, one file per page
+  - `settings/`, `stats/`, `text/`: settings, statistics, English and Indonesian
+  - `link/`: the socket
+  - `cli/`: the other commands
 - `app/`: the window, a separate program
 - `model/`: weights of the face models
 - `tools/`: Python scripts that create `model/` and `tests/data/`, only needed when a model changes
