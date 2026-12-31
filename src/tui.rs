@@ -162,13 +162,14 @@ struct Ui { look: Look, s: Option<Status>, page: usize, rows: Vec<Row>, at: usiz
 
 impl Ui {
     fn dial_fits(&self, w: usize, h: usize) -> (bool, bool) {
-        let beside = !self.look.min && w >= DIAL + 40 && h >= DIAL / 2 + 3;
-        (beside, !self.look.min && !beside && w >= DIAL && h >= DIAL / 2 + 13)
+        let beside = !self.look.min && w >= DIAL + 40 && h >= DIAL / 2 + 4;
+        (beside, !self.look.min && !beside && w >= DIAL && h >= DIAL / 2 + 14)
     }
 
-    fn corner(&self, w: usize, h: usize) -> (usize, usize) {
-        let tall = match self.dial_fits(w, h) { (true, _) => 22, (_, true) => 32, _ => 17 };
-        (w.saturating_sub(if self.look.min { 60 } else { 78 }) / 2, h.saturating_sub(tall) / 2)
+    fn frame(&self, w: usize, h: usize) -> (usize, usize, usize, usize) {
+        let wide = w.min(if self.look.min { 60 } else { 78 });
+        let tall = match self.dial_fits(w, h) { (true, _) => DIAL / 2, (_, true) => DIAL / 2 + 10, _ => 13 }.min(h.saturating_sub(4));
+        ((w - wide) / 2, h.saturating_sub(tall + 4) / 2, wide, tall)
     }
 
     fn draw(&self, w: usize, h: usize) -> Vec<String> {
@@ -178,9 +179,11 @@ impl Ui {
             let t = format!("{} {p}", i + 1);
             o[0] += &format!("   {}", if i == self.page { format!("\x1b[1m{}", if l.min { t + "\x1b[0m" } else { l.accent(&t) }) } else { grey(&t) });
         }
-        o.push(String::new());
+        let (left, top, wide, tall) = self.frame(w, h);
+        let rule = grey(&"─".repeat(wide));
+        o.push(rule.clone());
         let (beside, above) = self.dial_fits(w, h);
-        let body = match (self.page, &self.s) {
+        let mut body = match (self.page, &self.s) {
             (0, None) => vec![grey(text::STARTING)],
             (0, Some(s)) => {
                 let (side, text) = (dial(l, s), monitor(l, s));
@@ -193,11 +196,11 @@ impl Ui {
             (1, _) => summary(l, &self.week),
             _ => settings(l, &self.rows, self.at, &self.note),
         };
+        body.resize(tall, String::new());
         o.extend(body);
-        o.push(String::new());
+        o.push(rule);
         o.truncate(h.saturating_sub(1));
         o.push(grey(&self.keys().join("   ")));
-        let (left, top) = self.corner(w, h);
         let mut all = vec![String::new(); top];
         all.extend(o.into_iter().map(|t| if t.is_empty() { t } else { " ".repeat(left) + &t }));
         all.truncate(h);
@@ -207,12 +210,12 @@ impl Ui {
 
     fn keys(&self) -> Vec<&'static str> {
         let pause = if self.s.as_ref().is_some_and(|s| s.label == text::PAUSED) { "p resume" } else { "p pause" };
-        let keys: &[&str] = match self.page { 0 => &[pause, "c calibrate"], 2 => &["↑↓ choose", "←→ change"], _ => &[] };
-        [keys, &["q close", "Q stop Jejeg"]].concat()
+        let keys: &[&str] = match self.page { 0 => &["c calibrate", pause], 2 => &["↑↓ choose", "←→ change"], _ => &[] };
+        [&["q close", "Q stop Jejeg"], keys].concat()
     }
 
     fn click(&self, x: usize, y: usize, w: usize, h: usize) -> Click {
-        let (left, top) = self.corner(w, h);
+        let (left, top, ..) = self.frame(w, h);
         let on_keys = self.draw(w, h).iter().rposition(|t| !t.is_empty()) == Some(y);
         let (Some(x), Some(y)) = (x.checked_sub(left), y.checked_sub(top)) else { return Click::Nothing };
         let find = |mut at: usize, gap: usize, labels: &[String]| labels.iter().position(|t| { let n = t.chars().count(); let hit = (at..at + n).contains(&x); at += n + gap; hit });
@@ -457,6 +460,14 @@ mod tests {
     }
 
     #[test]
+    fn tabs_and_keys_stay_put() {
+        for (min, w, h) in [(false, 80, 24), (true, 80, 24), (false, 174, 42), (true, 174, 42), (false, 60, 40), (false, 60, 15)] {
+            let at = |page, t: &str| ui(min, page, status(0.1, false)).draw(w, h).iter().map(|l| bare(l)).enumerate().find_map(|(y, l)| Some((l.find(t)?, y))).unwrap();
+            for t in ["1 Monitor", "q close", "Q stop"] { assert!((1..3).all(|p| at(p, t) == at(0, t)), "{t} moves at {w}x{h}"); }
+        }
+    }
+
+    #[test]
     fn clicks_land_on_what_is_drawn() {
         for (min, w, h) in [(false, 80, 24), (true, 80, 24), (false, 174, 42), (true, 174, 42), (false, 60, 40)] {
             for page in 0..3 {
@@ -471,7 +482,7 @@ mod tests {
                 assert_eq!((click("↑↓"), click("Theme")), (Click::Nothing, Click::Setting(0, None)));
                 for (i, r) in u.rows.iter().enumerate() {
                     let y = line(r.name);
-                    let start = u.corner(w, h).0 + 18;
+                    let start = u.frame(w, h).0 + 18;
                     for (j, (t, _)) in r.choices.iter().enumerate() {
                         let from = lines[y].char_indices().nth(start).unwrap().0;
                         let at = start + lines[y][from..].find(t.as_str()).unwrap();
