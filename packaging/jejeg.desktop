@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Jejeg
+Comment=Posture reminders
+Comment[id]=Pengingat postur
+Exec=jejeg-app
+Icon=jejeg
+Terminal=false
+StartupWMClass=jejeg
+Categories=Utility;
+Keywords=posture;slouch;eyes;postur;bungkuk;

@@ -1,0 +1,19 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: grep -q "^version = \"${GITHUB_REF_NAME#v}\"$" Cargo.toml
+      - run: cargo test --release --workspace --locked
+      - run: cargo build --release --workspace --locked
+      - run: packaging/build.sh
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --title "Jejeg ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
