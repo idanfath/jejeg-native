@@ -1,0 +1,38 @@
+import { Look, Label } from "look.slint";
+import { Figure } from "controls.slint";
+
+export struct DayRow { name: string, percent: int, watched: string, today: bool }
+export struct Run { from: float, to: float, kind: int }
+export struct Hour { at: float, name: string }
+
+export component SummaryPage inherits VerticalLayout {
+    in property <string> today-name; in property <[string]> today-names; in property <[string]> today-values;
+    in property <[Run]> runs; in property <[Hour]> hours; in property <string> nothing-yet;
+    in property <string> week-name; in property <[DayRow]> week;
+
+    padding: 32px; padding-top: 8px; alignment: start;
+    Label { text: today-name; font-family: Look.min ? "" : "Jejeg Word"; font-weight: Look.min ? 600 : 400; font-size: Look.min ? 22px : 40px; height: Look.min ? 32px : 48px; vertical-alignment: center; }
+    HorizontalLayout { padding-top: 4px; padding-bottom: 12px; spacing: 12px; for n[i] in today-names: Figure { name: n; value: today-values[i]; } }
+    Rectangle {
+        height: 40px;
+        Rectangle {
+            y: 0; height: 20px; background: Look.bg2;
+            for r in runs: Rectangle { x: parent.width * r.from; width: parent.width * (r.to - r.from); height: r.kind == 2 ? 3px : parent.height; y: parent.height - self.height; background: r.kind == 0 ? Look.tape : r.kind == 1 ? Look.red : Look.ink2; }
+            if runs.length == 0: Label { text: nothing-yet; font-size: 13px; color: Look.ink2; }
+        }
+        for h in hours: Label { x: parent.width * h.at; y: 23px; text: h.name; font-size: 12px; color: Look.ink2; }
+    }
+    Label { text: week-name; font-family: Look.strong; font-weight: Look.min ? 600 : 400; height: 32px; vertical-alignment: bottom; }
+    Rectangle { height: 6px; }
+    for d in week: HorizontalLayout {
+        height: 24px; spacing: 16px;
+        Label { text: d.name; width: 56px; vertical-alignment: center; font-family: d.today ? Look.strong : Look.text; font-weight: d.today && Look.min ? 600 : 400; }
+        Rectangle {
+            horizontal-stretch: 1;
+            Rectangle { height: 10px; background: d.percent < 0 ? Look.bg2 : Look.red; }
+            if d.percent >= 0: Rectangle { x: 0; height: 10px; width: parent.width * d.percent / 100; background: Look.tape; }
+        }
+        Label { text: d.percent < 0 ? "—" : d.percent + "%"; width: 40px; horizontal-alignment: right; vertical-alignment: center; font-family: Look.strong; }
+        Label { text: d.watched; width: 96px; horizontal-alignment: right; vertical-alignment: center; color: Look.ink2; font-size: 13px; }
+    }
+}

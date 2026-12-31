@@ -1,0 +1,54 @@
+import { ScrollView } from "std-widgets.slint";
+import { Look, Label } from "look.slint";
+
+export struct Setting { name: string, help: string, choices: [string], at: int, list: bool }
+
+export component Choice inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> left;
+    callback clicked;
+    min-width: label.preferred-width + 24px; height: 34px; horizontal-stretch: 1;
+    background: on ? Look.ink : area.has-hover ? Look.bg2 : transparent;
+    accessible-role: radio-button; accessible-label: text; accessible-checked: on; accessible-action-default => { clicked(); }
+    label := Label { text: root.text; font-size: 13px; font-family: on ? Look.strong : Look.text; color: on ? Look.bg : Look.ink; x: left ? 12px : (parent.width - self.width) / 2; width: left ? parent.width - 24px : self.preferred-width; overflow: elide; }
+    if focus.has-focus: Rectangle { x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; border-width: 2px; border-color: on ? Look.bg : Look.ink; border-radius: 2px; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        focus-on-click: false; key-pressed(e) => { if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; } return reject; } }
+}
+
+export component SettingLine inherits VerticalLayout {
+    in property <Setting> data;
+    callback choose(int);
+    Rectangle { height: 1px; background: Look.ink.with-alpha(20%); }
+    HorizontalLayout {
+        padding-top: 12px; padding-bottom: 12px; spacing: 24px;
+        VerticalLayout {
+            horizontal-stretch: 1; preferred-width: 0px; min-width: 200px; alignment: center;
+            Label { text: data.name; font-family: Look.strong; font-weight: Look.min ? 600 : 400; }
+            Label { text: data.help; font-size: 13px; color: Look.ink2; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center; width: 380px;
+            Rectangle {
+                height: (data.list ? data.choices.length : 1) * 34px + 2 * self.border-width;
+                border-width: Look.min ? 1px : 2px; border-color: Look.min ? Look.ink.with-alpha(35%) : Look.ink; border-radius: 4px;
+                if !data.list: HorizontalLayout { padding: Look.min ? 1px : 2px; for c[i] in data.choices: Choice { text: c; on: i == data.at; clicked => { choose(i); } } }
+                if data.list: VerticalLayout { padding: Look.min ? 1px : 2px; for c[i] in data.choices: Choice { text: c; on: i == data.at; left: true; clicked => { choose(i); } } }
+            }
+        }
+    }
+}
+
+export component SettingsPage inherits ScrollView {
+    in property <[Setting]> settings; in property <string> note;
+    callback choose(int, int);
+
+    content-width: root.visible-width;
+    VerticalLayout {
+        padding: 32px; padding-top: 0px; alignment: start;
+        if note != "": Label { text: note; color: Look.red; height: 32px; }
+        for d[i] in settings: SettingLine { data: d; choose(c) => { root.choose(i, c); } }
+    }
+}

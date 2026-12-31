@@ -1,0 +1,68 @@
+import { Look, Label } from "look.slint";
+
+component Dot inherits Rectangle {
+    in property <length> size;
+    in property <length> cx: 136px;
+    in property <length> cy: 136px;
+    width: size; height: size; x: cx - size / 2; y: cy - size / 2; border-radius: size / 2;
+}
+
+export component Level inherits Rectangle {
+    in property <bool> on;
+    in property <bool> out;
+    in property <float> slump;
+    in property <float> lean;
+    private property <color> mark: out ? #c81f18 : #1c1b19;
+    width: 272px; height: 272px;
+    Dot { size: 270px; background: Look.bg2; border-width: 1.5px; border-color: Look.ink; }
+    Dot { size: 252px; background: on ? #cfe33b : #8a9096; border-width: 2px; border-color: Look.ink; }
+    Rectangle { width: 2px; height: 16px; y: 14px; background: #1c1b19; }
+    Rectangle { width: 2px; height: 16px; y: parent.height - 30px; background: #1c1b19; }
+    Rectangle { width: 16px; height: 2px; x: 14px; background: #1c1b19; }
+    Rectangle { width: 16px; height: 2px; x: parent.width - 30px; background: #1c1b19; }
+    for i in 64: Dot {
+        size: 2.5px; background: mark;
+        cx: 136px + 91px * cos(i * 5.625deg); cy: 136px + 91px * sin(i * 5.625deg);
+    }
+    Dot { size: 54px; border-width: 2px; border-color: #1c1b19; }
+    if on: Dot {
+        size: 44px; background: #f6f8e4; border-width: 2px; border-color: mark;
+        cx: 136px + 65px * lean; cy: 136px + 65px * slump;
+        animate cx, cy { duration: 200ms; }
+    }
+}
+
+export component Meter inherits HorizontalLayout {
+    in property <string> name;
+    in property <float> value;
+    in property <string> note;
+    height: 28px; spacing: 12px;
+    Label { text: name; width: 64px; vertical-alignment: center; }
+    Rectangle {
+        horizontal-stretch: 1;
+        Rectangle { height: 8px; background: Look.bg2; border-radius: 2px; }
+        Rectangle { x: 0; height: 8px; width: parent.width * clamp(value / 2, 0, 1); background: value > 1 ? Look.red : Look.ink; border-radius: 2px; }
+        Rectangle { width: 2px; height: 16px; background: Look.ink; }
+    }
+    Label { text: note; color: Look.ink2; vertical-alignment: center; width: 72px; horizontal-alignment: right; }
+}
+
+export component Camera inherits Rectangle {
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <bool> out;
+    in property <float> eye-x; in property <float> eye-y; in property <float> eye-base;
+    in property <string> off-text; in property <string> legend;
+    width: 272px; height: 272px;
+    Rectangle {
+        y: 14px; height: 204px; background: #24272a; clip: true;
+        if has-picture: Image { source: picture; width: 100%; height: 100%; }
+        if !has-picture: Label { text: off-text; color: #d5d8da; }
+        if has-picture && eye-base >= 0: Rectangle { width: parent.width; height: 2px; y: parent.height * eye-base - 1px; background: #ffffffb0; }
+        if has-picture && eye-base >= 0: Rectangle {
+            width: 82px; height: 4px; border-radius: 2px; x: parent.width * eye-x - 41px; y: parent.height * eye-y - 2px; background: out ? #ff5a4e : #cfe33b;
+            animate x, y { duration: 80ms; }
+        }
+    }
+    Label { y: 226px; x: 0; text: legend; font-size: 13px; color: Look.ink2; }
+}

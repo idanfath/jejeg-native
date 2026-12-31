@@ -1,0 +1,22 @@
+import { Palette } from "std-widgets.slint";
+import "../fonts/word.ttf";
+import "../fonts/number.ttf";
+import "../fonts/text.ttf";
+import "../fonts/strong.ttf";
+
+export global Look {
+    in property <bool> min;
+    in property <int> colours;
+    out property <bool> dark: colours == 2 || (colours == 0 && Palette.color-scheme == ColorScheme.dark);
+    out property <color> tape: min ? ink : #f2b705;
+    out property <color> bg: min ? (dark ? #1e1f21 : #fafafa) : (dark ? #3b4046 : #d9dcde);
+    out property <color> bg2: min ? (dark ? #303236 : #e6e7e8) : (dark ? #33373c : #cdd1d4);
+    out property <color> ink: dark ? #e4e6e7 : #1c1b19;
+    out property <color> ink2: min ? (dark ? #a3a7ab : #63676b) : (dark ? #b4b9bd : #4a4d50);
+    out property <color> red: dark ? #ff5a4e : #c81f18;
+    out property <string> text: min ? "" : "Jejeg Text";
+    out property <string> strong: min ? "" : "Jejeg Strong";
+    out property <string> number: min ? "" : "Jejeg Number";
+}
+
+export component Label inherits Text { color: Look.ink; font-family: Look.text; font-size: 14px; }

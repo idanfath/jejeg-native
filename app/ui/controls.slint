@@ -1,0 +1,53 @@
+import { Look, Label } from "look.slint";
+
+export component Figure inherits VerticalLayout {
+    in property <string> name;
+    in property <string> value;
+    Label { text: name; font-size: 13px; color: Look.ink2; overflow: elide; }
+    Label { text: value; font-family: Look.number; font-size: Look.min ? 20px : 28px; overflow: elide; }
+}
+
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <[string]> all: [text];
+    in property <bool> main;
+    callback clicked;
+    a := Label { visible: false; text: all[0]; font-family: Look.strong; }
+    b := Label { visible: false; text: all[1]; font-family: Look.strong; }
+    c := Label { visible: false; text: all[2]; font-family: Look.strong; }
+    height: 40px; width: max(a.preferred-width, b.preferred-width, c.preferred-width) + 36px; border-radius: 20px;
+    border-width: focus.has-focus ? 3px : 2px; border-color: Look.ink;
+    background: main ? Look.ink : area.has-hover ? Look.bg2 : transparent;
+    accessible-role: button; accessible-label: text; accessible-action-default => { clicked(); }
+    label := Label { text: root.text; font-family: Look.strong; color: main ? Look.bg : Look.ink; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => { if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; } return reject; }
+    }
+}
+
+export component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> here;
+    callback clicked;
+    width: label.preferred-width + 16px;
+    accessible-role: tab; accessible-label: text; accessible-item-selected: here; accessible-action-default => { clicked(); }
+    label := Label { text: root.text; font-family: here ? Look.strong : Look.text; font-weight: here && Look.min ? 600 : 400; color: here || area.has-hover ? Look.ink : Look.ink2; }
+    Rectangle { visible: here || focus.has-focus; y: parent.height - 10px; height: focus.has-focus ? 3px : 2px; width: parent.width - 16px; background: Look.ink; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    focus := FocusScope {
+        focus-on-click: false; key-pressed(e) => { if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; } return reject; } }
+}
+
+export component WindowButton inherits Rectangle {
+    in property <string> kind;
+    callback clicked;
+    width: 32px; height: 32px; border-radius: 16px;
+    background: area.pressed ? Look.ink.with-alpha(25%) : area.has-hover ? Look.bg2 : transparent;
+    accessible-role: button; accessible-label: kind; accessible-action-default => { clicked(); }
+    if kind == "close": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; commands: "M 0.5 0.5 L 9.5 9.5 M 9.5 0.5 L 0.5 9.5"; stroke: Look.ink; stroke-width: 1.6px; }
+    if kind == "minimize": Rectangle { width: 10px; height: 2px; background: Look.ink; }
+    if kind == "maximize": Rectangle { width: 11px; height: 11px; border-width: 1.6px; border-color: Look.ink; border-radius: 1px; }
+    area := TouchArea { clicked => { root.clicked(); } }
+}

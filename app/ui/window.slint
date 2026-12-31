@@ -1,187 +1,11 @@
-import { Palette, ScrollView, AboutSlint } from "std-widgets.slint";
-import "../fonts/word.ttf";
-import "../fonts/number.ttf";
-import "../fonts/text.ttf";
-import "../fonts/strong.ttf";
+import { Look, Label } from "look.slint";
+import { Figure, Button, Tab, WindowButton } from "controls.slint";
+import { Level, Meter, Camera } from "monitor.slint";
+import { Run, Hour, DayRow, SummaryPage } from "summary.slint";
+import { Setting, SettingsPage } from "settings.slint";
+import { AboutPage } from "about.slint";
 
-global Look {
-    in property <bool> min;
-    in property <int> colours;
-    out property <bool> dark: colours == 2 || (colours == 0 && Palette.color-scheme == ColorScheme.dark);
-    out property <color> tape: min ? ink : #f2b705;
-    out property <color> bg: min ? (dark ? #1e1f21 : #fafafa) : (dark ? #3b4046 : #d9dcde);
-    out property <color> bg2: min ? (dark ? #303236 : #e6e7e8) : (dark ? #33373c : #cdd1d4);
-    out property <color> ink: dark ? #e4e6e7 : #1c1b19;
-    out property <color> ink2: min ? (dark ? #a3a7ab : #63676b) : (dark ? #b4b9bd : #4a4d50);
-    out property <color> red: dark ? #ff5a4e : #c81f18;
-    out property <string> text: min ? "" : "Jejeg Text";
-    out property <string> strong: min ? "" : "Jejeg Strong";
-    out property <string> number: min ? "" : "Jejeg Number";
-}
-
-component Label inherits Text { color: Look.ink; font-family: Look.text; font-size: 14px; }
-
-component Dot inherits Rectangle {
-    in property <length> size;
-    in property <length> cx: 136px;
-    in property <length> cy: 136px;
-    width: size; height: size; x: cx - size / 2; y: cy - size / 2; border-radius: size / 2;
-}
-
-component Level inherits Rectangle {
-    in property <bool> on;
-    in property <bool> out;
-    in property <float> slump;
-    in property <float> lean;
-    private property <color> mark: out ? #c81f18 : #1c1b19;
-    width: 272px; height: 272px;
-    Dot { size: 270px; background: Look.bg2; border-width: 1.5px; border-color: Look.ink; }
-    Dot { size: 252px; background: on ? #cfe33b : #8a9096; border-width: 2px; border-color: Look.ink; }
-    Rectangle { width: 2px; height: 16px; y: 14px; background: #1c1b19; }
-    Rectangle { width: 2px; height: 16px; y: parent.height - 30px; background: #1c1b19; }
-    Rectangle { width: 16px; height: 2px; x: 14px; background: #1c1b19; }
-    Rectangle { width: 16px; height: 2px; x: parent.width - 30px; background: #1c1b19; }
-    for i in 64: Dot {
-        size: 2.5px; background: mark;
-        cx: 136px + 91px * cos(i * 5.625deg); cy: 136px + 91px * sin(i * 5.625deg);
-    }
-    Dot { size: 54px; border-width: 2px; border-color: #1c1b19; }
-    if on: Dot {
-        size: 44px; background: #f6f8e4; border-width: 2px; border-color: mark;
-        cx: 136px + 65px * lean; cy: 136px + 65px * slump;
-        animate cx, cy { duration: 200ms; }
-    }
-}
-
-component Meter inherits HorizontalLayout {
-    in property <string> name;
-    in property <float> value;
-    in property <string> note;
-    height: 28px; spacing: 12px;
-    Label { text: name; width: 64px; vertical-alignment: center; }
-    Rectangle {
-        horizontal-stretch: 1;
-        Rectangle { height: 8px; background: Look.bg2; border-radius: 2px; }
-        Rectangle { x: 0; height: 8px; width: parent.width * clamp(value / 2, 0, 1); background: value > 1 ? Look.red : Look.ink; border-radius: 2px; }
-        Rectangle { width: 2px; height: 16px; background: Look.ink; }
-    }
-    Label { text: note; color: Look.ink2; vertical-alignment: center; width: 72px; horizontal-alignment: right; }
-}
-
-component Figure inherits VerticalLayout {
-    in property <string> name;
-    in property <string> value;
-    Label { text: name; font-size: 13px; color: Look.ink2; overflow: elide; }
-    Label { text: value; font-family: Look.number; font-size: Look.min ? 20px : 28px; overflow: elide; }
-}
-
-component Button inherits Rectangle {
-    in property <string> text;
-    in property <[string]> all: [text];
-    in property <bool> main;
-    callback clicked;
-    a := Label { visible: false; text: all[0]; font-family: Look.strong; }
-    b := Label { visible: false; text: all[1]; font-family: Look.strong; }
-    c := Label { visible: false; text: all[2]; font-family: Look.strong; }
-    height: 40px; width: max(a.preferred-width, b.preferred-width, c.preferred-width) + 36px; border-radius: 20px;
-    border-width: focus.has-focus ? 3px : 2px; border-color: Look.ink;
-    background: main ? Look.ink : area.has-hover ? Look.bg2 : transparent;
-    accessible-role: button; accessible-label: text; accessible-action-default => { clicked(); }
-    label := Label { text: root.text; font-family: Look.strong; color: main ? Look.bg : Look.ink; }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    focus := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => { if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; } return reject; }
-    }
-}
-
-export struct Setting { name: string, help: string, choices: [string], at: int, list: bool }
-export struct DayRow { name: string, percent: int, watched: string, today: bool }
-export struct Run { from: float, to: float, kind: int }
-export struct Hour { at: float, name: string }
-
-component Tab inherits Rectangle {
-    in property <string> text;
-    in property <bool> here;
-    callback clicked;
-    width: label.preferred-width + 16px;
-    accessible-role: tab; accessible-label: text; accessible-item-selected: here; accessible-action-default => { clicked(); }
-    label := Label { text: root.text; font-family: here ? Look.strong : Look.text; font-weight: here && Look.min ? 600 : 400; color: here || area.has-hover ? Look.ink : Look.ink2; }
-    Rectangle { visible: here || focus.has-focus; y: parent.height - 10px; height: focus.has-focus ? 3px : 2px; width: parent.width - 16px; background: Look.ink; }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    focus := FocusScope {
-        focus-on-click: false; key-pressed(e) => { if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; } return reject; } }
-}
-
-component WindowButton inherits Rectangle {
-    in property <string> kind;
-    callback clicked;
-    width: 32px; height: 32px; border-radius: 16px;
-    background: area.pressed ? Look.ink.with-alpha(25%) : area.has-hover ? Look.bg2 : transparent;
-    accessible-role: button; accessible-label: kind; accessible-action-default => { clicked(); }
-    if kind == "close": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; commands: "M 0.5 0.5 L 9.5 9.5 M 9.5 0.5 L 0.5 9.5"; stroke: Look.ink; stroke-width: 1.6px; }
-    if kind == "minimize": Rectangle { width: 10px; height: 2px; background: Look.ink; }
-    if kind == "maximize": Rectangle { width: 11px; height: 11px; border-width: 1.6px; border-color: Look.ink; border-radius: 1px; }
-    area := TouchArea { clicked => { root.clicked(); } }
-}
-
-component Choice inherits Rectangle {
-    in property <string> text;
-    in property <bool> on;
-    in property <bool> left;
-    callback clicked;
-    min-width: label.preferred-width + 24px; height: 34px; horizontal-stretch: 1;
-    background: on ? Look.ink : area.has-hover ? Look.bg2 : transparent;
-    accessible-role: radio-button; accessible-label: text; accessible-checked: on; accessible-action-default => { clicked(); }
-    label := Label { text: root.text; font-size: 13px; font-family: on ? Look.strong : Look.text; color: on ? Look.bg : Look.ink; x: left ? 12px : (parent.width - self.width) / 2; width: left ? parent.width - 24px : self.preferred-width; overflow: elide; }
-    if focus.has-focus: Rectangle { x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; border-width: 2px; border-color: on ? Look.bg : Look.ink; border-radius: 2px; }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    focus := FocusScope {
-        focus-on-click: false; key-pressed(e) => { if (e.text == " " || e.text == Key.Return) { root.clicked(); return accept; } return reject; } }
-}
-
-component SettingLine inherits VerticalLayout {
-    in property <Setting> data;
-    callback choose(int);
-    Rectangle { height: 1px; background: Look.ink.with-alpha(20%); }
-    HorizontalLayout {
-        padding-top: 12px; padding-bottom: 12px; spacing: 24px;
-        VerticalLayout {
-            horizontal-stretch: 1; preferred-width: 0px; min-width: 200px; alignment: center;
-            Label { text: data.name; font-family: Look.strong; font-weight: Look.min ? 600 : 400; }
-            Label { text: data.help; font-size: 13px; color: Look.ink2; wrap: word-wrap; }
-        }
-        VerticalLayout {
-            alignment: center; width: 380px;
-            Rectangle {
-                height: (data.list ? data.choices.length : 1) * 34px + 2 * self.border-width;
-                border-width: Look.min ? 1px : 2px; border-color: Look.min ? Look.ink.with-alpha(35%) : Look.ink; border-radius: 4px;
-                if !data.list: HorizontalLayout { padding: Look.min ? 1px : 2px; for c[i] in data.choices: Choice { text: c; on: i == data.at; clicked => { choose(i); } } }
-                if data.list: VerticalLayout { padding: Look.min ? 1px : 2px; for c[i] in data.choices: Choice { text: c; on: i == data.at; left: true; clicked => { choose(i); } } }
-            }
-        }
-    }
-}
-
-component Camera inherits Rectangle {
-    in property <image> picture;
-    in property <bool> has-picture;
-    in property <bool> out;
-    in property <float> eye-x; in property <float> eye-y; in property <float> eye-base;
-    in property <string> off-text; in property <string> legend;
-    width: 272px; height: 272px;
-    Rectangle {
-        y: 14px; height: 204px; background: #24272a; clip: true;
-        if has-picture: Image { source: picture; width: 100%; height: 100%; }
-        if !has-picture: Label { text: off-text; color: #d5d8da; }
-        if has-picture && eye-base >= 0: Rectangle { width: parent.width; height: 2px; y: parent.height * eye-base - 1px; background: #ffffffb0; }
-        if has-picture && eye-base >= 0: Rectangle {
-            width: 82px; height: 4px; border-radius: 2px; x: parent.width * eye-x - 41px; y: parent.height * eye-y - 2px; background: out ? #ff5a4e : #cfe33b;
-            animate x, y { duration: 80ms; }
-        }
-    }
-    Label { y: 226px; x: 0; text: legend; font-size: 13px; color: Look.ink2; }
-}
+export { Run, Hour, DayRow, Setting }
 
 export component App inherits Window {
     in property <bool> minimalist <=> Look.min;
@@ -245,82 +69,41 @@ export component App inherits Window {
             }
         }
         if page == 0: HorizontalLayout {
-        padding: 32px; padding-top: 8px; spacing: 40px;
-        if root.camera: VerticalLayout { alignment: center; horizontal-stretch: 0; Camera { picture: root.picture; has-picture: root.has-picture; out: root.out; eye-x: root.eye-x; eye-y: root.eye-y; eye-base: root.eye-base; off-text: root.camera-off; legend: root.camera-legend; } }
-        if !Look.min && !root.camera: VerticalLayout { alignment: center; horizontal-stretch: 0; Level { on: root.on; out: root.out; slump: root.slump; lean: root.lean; } }
-        VerticalLayout {
-            alignment: center; horizontal-stretch: 1;
-            Label { text: state; font-family: Look.min ? "" : "Jejeg Word"; font-weight: Look.min ? 600 : 400; font-size: Look.min ? 28px : 52px; height: Look.min ? 40px : 68px; overflow: elide; vertical-alignment: center; color: root.out ? Look.red : Look.ink; }
-            Label { text: why; font-size: 15px; color: Look.ink2; height: 40px; overflow: elide; }
-            Meter { name: slouch-name; note: slouch-note; value: slump; }
-            Meter { name: tilt-name; note: tilt-note; value: root.side ? 0 : abs(lean); }
-            Rectangle { height: 16px; }
-            Rectangle { height: Look.min ? 1px : 2px; background: Look.min ? Look.bg2 : Look.ink; }
-            Rectangle { height: 12px; }
-            Rectangle {
-                height: Look.min ? 48px : 56px;
-                Figure { x: 0; y: 0; width: 36%; name: blinks-name; value: blinks; }
-                Figure { x: parent.width * 0.38; y: 0; width: 30%; name: upright-name; value: upright; }
-                Figure { x: parent.width * 0.70; y: 0; width: 30%; name: break-name; value: break; }
-            }
-            Rectangle { height: 20px; }
-            HorizontalLayout {
-                spacing: 8px; alignment: start;
-                Button { text: pause-text; all: pause-texts; main: true; clicked => { root.pause(); } }
-                Button { text: calibrate-text; clicked => { root.calibrate(); } }
-                Button { text: camera-text; all: camera-texts; clicked => { root.toggle-camera(); } }
-            }
-        }
-    }
-
-        if page == 1: VerticalLayout {
-            padding: 32px; padding-top: 8px; alignment: start;
-            Label { text: today-name; font-family: Look.min ? "" : "Jejeg Word"; font-weight: Look.min ? 600 : 400; font-size: Look.min ? 22px : 40px; height: Look.min ? 32px : 48px; vertical-alignment: center; }
-            HorizontalLayout { padding-top: 4px; padding-bottom: 12px; spacing: 12px; for n[i] in today-names: Figure { name: n; value: today-values[i]; } }
-            Rectangle {
-                height: 40px;
-                Rectangle {
-                    y: 0; height: 20px; background: Look.bg2;
-                    for r in runs: Rectangle { x: parent.width * r.from; width: parent.width * (r.to - r.from); height: r.kind == 2 ? 3px : parent.height; y: parent.height - self.height; background: r.kind == 0 ? Look.tape : r.kind == 1 ? Look.red : Look.ink2; }
-                    if runs.length == 0: Label { text: nothing-yet; font-size: 13px; color: Look.ink2; }
-                }
-                for h in hours: Label { x: parent.width * h.at; y: 23px; text: h.name; font-size: 12px; color: Look.ink2; }
-            }
-            Label { text: week-name; font-family: Look.strong; font-weight: Look.min ? 600 : 400; height: 32px; vertical-alignment: bottom; }
-            Rectangle { height: 6px; }
-            for d in week: HorizontalLayout {
-                height: 24px; spacing: 16px;
-                Label { text: d.name; width: 56px; vertical-alignment: center; font-family: d.today ? Look.strong : Look.text; font-weight: d.today && Look.min ? 600 : 400; }
-                Rectangle {
-                    horizontal-stretch: 1;
-                    Rectangle { height: 10px; background: d.percent < 0 ? Look.bg2 : Look.red; }
-                    if d.percent >= 0: Rectangle { x: 0; height: 10px; width: parent.width * d.percent / 100; background: Look.tape; }
-                }
-                Label { text: d.percent < 0 ? "—" : d.percent + "%"; width: 40px; horizontal-alignment: right; vertical-alignment: center; font-family: Look.strong; }
-                Label { text: d.watched; width: 96px; horizontal-alignment: right; vertical-alignment: center; color: Look.ink2; font-size: 13px; }
-            }
-        }
-
-        if page == 2: ScrollView {
-            content-width: self.visible-width;
+            padding: 32px; padding-top: 8px; spacing: 40px;
+            if root.camera: VerticalLayout { alignment: center; horizontal-stretch: 0; Camera { picture: root.picture; has-picture: root.has-picture; out: root.out; eye-x: root.eye-x; eye-y: root.eye-y; eye-base: root.eye-base; off-text: root.camera-off; legend: root.camera-legend; } }
+            if !Look.min && !root.camera: VerticalLayout { alignment: center; horizontal-stretch: 0; Level { on: root.on; out: root.out; slump: root.slump; lean: root.lean; } }
             VerticalLayout {
-                padding: 32px; padding-top: 0px; alignment: start;
-                if note != "": Label { text: note; color: Look.red; height: 32px; }
-                for d[i] in settings: SettingLine { data: d; choose(c) => { root.choose(i, c); } }
+                alignment: center; horizontal-stretch: 1;
+                Label { text: state; font-family: Look.min ? "" : "Jejeg Word"; font-weight: Look.min ? 600 : 400; font-size: Look.min ? 28px : 52px; height: Look.min ? 40px : 68px; overflow: elide; vertical-alignment: center; color: root.out ? Look.red : Look.ink; }
+                Label { text: why; font-size: 15px; color: Look.ink2; height: 40px; overflow: elide; }
+                Meter { name: slouch-name; note: slouch-note; value: slump; }
+                Meter { name: tilt-name; note: tilt-note; value: root.side ? 0 : abs(lean); }
+                Rectangle { height: 16px; }
+                Rectangle { height: Look.min ? 1px : 2px; background: Look.min ? Look.bg2 : Look.ink; }
+                Rectangle { height: 12px; }
+                Rectangle {
+                    height: Look.min ? 48px : 56px;
+                    Figure { x: 0; y: 0; width: 36%; name: blinks-name; value: blinks; }
+                    Figure { x: parent.width * 0.38; y: 0; width: 30%; name: upright-name; value: upright; }
+                    Figure { x: parent.width * 0.70; y: 0; width: 30%; name: break-name; value: break; }
+                }
+                Rectangle { height: 20px; }
+                HorizontalLayout {
+                    spacing: 8px; alignment: start;
+                    Button { text: pause-text; all: pause-texts; main: true; clicked => { root.pause(); } }
+                    Button { text: calibrate-text; clicked => { root.calibrate(); } }
+                    Button { text: camera-text; all: camera-texts; clicked => { root.toggle-camera(); } }
+                }
             }
         }
 
-        if page == 3: VerticalLayout {
-            padding: 32px; padding-top: 16px; spacing: 12px; alignment: start;
-            Label { text: "Jejeg"; font-family: Look.min ? "" : "Jejeg Word"; font-weight: Look.min ? 600 : 400; font-size: Look.min ? 28px : 72px; height: Look.min ? 40px : 88px; vertical-alignment: center; }
-            Label { text: version; color: Look.ink2; }
-            Label { text: about-text; wrap: word-wrap; }
-            Label { text: font-credit; color: Look.ink2; font-size: 13px; }
-            Rectangle {
-                property <bool> same: Look.dark == (Palette.color-scheme == ColorScheme.dark);
-                height: same ? 94px : 106px;
-                Rectangle { x: same ? -12px : 0px; y: self.x; width: 100px; height: 106px; border-radius: 8px; background: same ? transparent : Palette.background; AboutSlint { width: 100%; height: 100%; } }
-            }
+        if page == 1: SummaryPage {
+            today-name: root.today-name; today-names: root.today-names; today-values: root.today-values;
+            runs: root.runs; hours: root.hours; nothing-yet: root.nothing-yet; week-name: root.week-name; week: root.week;
         }
+
+        if page == 2: SettingsPage { settings: root.settings; note: root.note; choose(row, i) => { root.choose(row, i); } }
+
+        if page == 3: AboutPage { about-text: root.about-text; version: root.version; font-credit: root.font-credit; }
     }
 }
