@@ -10,11 +10,12 @@ recorded unless you run `jejeg record`.
     ./target/release/jejeg help         # everything else
 
 One background process owns the webcam. `jejeg` starts it if needed and shows what it sees; closing the screen leaves
-it running in the tray, unless "Run in tray" is off. There are two themes, Jejeg (a spirit level) and Minimalist.
+it running in the tray, unless "Run in tray" is off. There are two themes, Jejeg (a spirit level) and Minimalist,
+and two languages, English and Indonesian (at first the language of your computer).
 
 In the background it reminds you to sit up after 30 seconds of slouching or tilting (again every 5 minutes), to rest
 your eyes every 20 minutes, and, if blink counting is on, to blink more. The webcam is off while paused or while the
-screen is locked. `jejeg autostart on` starts it at login.
+screen is locked. Do Not Disturb hides the reminders, unless "In Do Not Disturb" is on. `jejeg autostart on` starts it at login.
 
 Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily statistics in `~/.local/share/jejeg/days`.
 
@@ -25,7 +26,7 @@ Files: settings and calibration (one per webcam) in `~/.config/jejeg`, daily sta
 - `src/posture.rs`: slouch and tilt rules from JejegApp, face only
 - `src/tui.rs`: the terminal screen (keys and mouse), hand-written, no library
 - `src/link.rs`: the local socket between the screen and the background process, and starting it
-- `src/text.rs`: the text of the screen and the notifications, for a later translation
+- `src/text.rs`: everything the screen, tray and notifications say, in English and Indonesian
 - `src/view.rs`: the outline picture of `jejeg --picture` (needs 48x26), for testing
 - `src/tray.rs`: background mode, tray icon, notifications, screen lock
 - `src/remind.rs`, `src/stats.rs`, `src/config.rs`: reminder rules, daily totals, settings and webcams

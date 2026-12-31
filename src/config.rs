@@ -1,4 +1,4 @@
-use crate::{die, posture::Baseline};
+use crate::{die, posture::Baseline, text::{self, Text}};
 use std::{env, fs, path::PathBuf};
 
 fn home(var: &str, fallback: &str) -> PathBuf {
@@ -21,7 +21,7 @@ impl Blink {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32, pub minimalist: bool, pub tray: bool }
+pub struct Config { pub camera: String, pub sensitivity: f32, pub slouch_after: f32, pub twenty: bool, pub blink: Blink, pub blink_min: f32, pub minimalist: bool, pub indonesian: bool, pub dnd: bool, pub tray: bool }
 
 const DEFAULT: &str = "\
 # Jejeg settings. Easiest to change in `jejeg`, page 3. After changing them here, stop Jejeg and start it again.
@@ -40,13 +40,19 @@ blink = off
 blink_min = 8
 # look of the terminal screen: jejeg or minimalist
 theme = jejeg
+# en, id (Indonesian) or auto (the language of your computer)
+language = auto
+# show reminders even while Do Not Disturb is on (on / off)
+dnd = off
 # keep watching from the tray after the terminal screen is closed (on / off)
 tray = on
 ";
 
 impl Config {
+    pub fn text(&self) -> &'static Text { if self.indonesian { &text::ID } else { &text::EN } }
+
     pub fn parse(text: &str) -> (Config, Vec<String>) {
-        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0, minimalist: false, tray: true };
+        let mut c = Config { camera: String::new(), sensitivity: 1.0, slouch_after: 30.0, twenty: true, blink: Blink::Off, blink_min: 8.0, minimalist: false, indonesian: text::system_is_indonesian(), dnd: false, tray: true };
         let mut bad = Vec::new();
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let (k, v) = line.split_once('=').map_or((line, ""), |(k, v)| (k.trim(), v.trim()));
@@ -59,6 +65,8 @@ impl Config {
                 "blink_min" => num(1.0, 60.0).map(|x| c.blink_min = x).is_some(),
                 "twenty" => on.map(|x| c.twenty = x).is_some(),
                 "tray" => on.map(|x| c.tray = x).is_some(),
+                "dnd" => on.map(|x| c.dnd = x).is_some(),
+                "language" => match v { "en" => { c.indonesian = false; true } "id" => { c.indonesian = true; true } "auto" => { c.indonesian = text::system_is_indonesian(); true } _ => false },
                 "theme" => match v { "jejeg" => { c.minimalist = false; true } "minimalist" => { c.minimalist = true; true } _ => false },
                 "blink" => Blink::parse(v).map(|x| c.blink = x).is_some(),
                 _ => false,
@@ -113,11 +121,11 @@ pub fn webcams() -> Vec<Webcam> {
     out
 }
 
-pub fn pick_webcam(device: Option<&str>, name: &str) -> Result<Webcam, String> {
+pub fn pick_webcam(device: Option<&str>, name: &str, t: &Text) -> Result<Webcam, String> {
     let all = webcams();
     if let Some(d) = device { return Ok(all.into_iter().find(|w| w.path == d).unwrap_or(Webcam { name: d.into(), path: d.into() })); }
-    if name.is_empty() { return all.into_iter().next().ok_or("no webcam found".into()); }
-    all.into_iter().find(|w| w.name == name).ok_or(format!("the webcam \"{name}\" isn't connected"))
+    if name.is_empty() { return all.into_iter().next().ok_or(t.no_webcam.into()); }
+    all.into_iter().find(|w| w.name == name).ok_or(format!("{} {name}", t.not_connected))
 }
 
 fn calibration(cam: &Webcam) -> PathBuf {
@@ -178,5 +186,7 @@ mod tests {
         assert!(old.starts_with("# mine\nblink = off\n# look") && old.ends_with("\ntheme = minimalist\n"));
         let (c, bad) = Config::parse(&with(DEFAULT, "tray", "off"));
         assert!(!c.tray && bad.is_empty());
+        let (c, bad) = Config::parse("language = id\ndnd = on\nlanguage = xx");
+        assert!(c.indonesian && c.dnd && bad == ["language = xx"]);
     }
 }

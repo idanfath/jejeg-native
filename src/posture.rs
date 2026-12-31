@@ -1,4 +1,4 @@
-use crate::{blink::Blinks, face::{Detector, Face, Frame}, text};
+use crate::{blink::Blinks, face::{Detector, Face, Frame}, text::Text};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Features {
@@ -53,10 +53,10 @@ impl State {
     }
 }
 
-pub fn slouch_reason(f: Option<&Features>, b: &Baseline) -> &'static str {
-    let Some(f) = f else { return text::OUT_OF_VIEW };
+pub fn slouch_reason(f: Option<&Features>, b: &Baseline, t: &Text) -> &'static str {
+    let Some(f) = f else { return t.out_of_view };
     let (lower, closer, down) = (0.6 * (f.cy - b.cy) / b.size / 0.3, 0.25 * (f.size / b.size - 1.0) / 0.1, 0.25 * (f.nose_drop - b.nose_drop) / 0.1);
-    if lower >= closer && lower >= down { text::LOWER } else if closer >= down { text::CLOSER } else { text::LOOKING_DOWN }
+    if lower >= closer && lower >= down { t.lower } else if closer >= down { t.closer } else { t.looking_down }
 }
 
 pub struct Tracker { pub state: State, pub smooth: Option<Deviation>, lost: f32 }

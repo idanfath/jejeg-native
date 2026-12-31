@@ -1,10 +1,10 @@
-use crate::{config::{self, Config}, die, link::{self, Cmd, Kind, Status}, posture::{slouch_reason, State}, remind::{Reminder, Reminders}, stats::{Day, Stats}, text, watcher::{calibrate, Look, Watcher}};
+use crate::{config::{self, Config}, die, link::{self, Cmd, Kind, Status}, posture::{slouch_reason, State}, remind::{Reminder, Reminders}, stats::{Day, Stats}, text::Text, watcher::{calibrate, Look, Watcher}};
 use ksni::{blocking::{Handle, TrayMethods}, menu::StandardItem, MenuItem};
 use std::{collections::HashMap, io::Write, os::unix::net::UnixStream, sync::mpsc::{channel, RecvTimeoutError, Sender}, thread, time::{Duration, Instant}};
 use futures_util::StreamExt;
 use zbus::{block_on, fdo::{DBusProxy, RequestNameFlags, RequestNameReply}, Connection, OwnedObjectPath, Proxy, Variant};
 
-struct Icon { kind: Kind, min: bool, state: String, today: String, paused: bool, tx: Sender<Cmd> }
+struct Icon { kind: Kind, min: bool, state: String, today: String, paused: bool, t: &'static Text, tx: Sender<Cmd> }
 
 impl ksni::Tray for Icon {
     fn id(&self) -> String { "jejeg".into() }
@@ -15,12 +15,12 @@ impl ksni::Tray for Icon {
         let item = |label: &str, cmd: fn() -> Cmd| StandardItem { label: label.into(), activate: Box::new(move |t: &mut Self, _| { let _ = t.tx.send(cmd()); }), ..Default::default() }.into();
         vec![
             info(self.state.clone()),
-            info(format!("Today: {}", self.today)),
+            info(format!("{}: {}", self.t.today, self.today)),
             MenuItem::Separator,
-            item(if self.paused { "Resume" } else { "Pause" }, || Cmd::Pause),
-            item("Calibrate", || Cmd::Calibrate),
+            item(if self.paused { self.t.resume } else { self.t.pause }, || Cmd::Pause),
+            item(self.t.calibrate, || Cmd::Calibrate),
             MenuItem::Separator,
-            item("Quit", || Cmd::Quit),
+            item(self.t.quit, || Cmd::Quit),
         ]
     }
 }
@@ -54,19 +54,23 @@ fn picture(kind: Kind, min: bool) -> ksni::Icon {
     ksni::Icon { width: N, height: N, data }
 }
 
-struct Notifier { proxy: Option<Proxy<'static>>, ids: HashMap<&'static str, u32> }
+struct Notifier { proxy: Option<Proxy<'static>>, ids: HashMap<&'static str, (u32, Instant)> }
 
 impl Notifier {
-    fn show(&mut self, key: &'static str, title: &str, body: &str) {
+    fn show(&mut self, key: &'static str, title: &str, body: &str) { self.send(key, title, body, false); }
+
+    fn send(&mut self, key: &'static str, title: &str, body: &str, urgent: bool) {
         println!("{title}: {body}");
         let Some(p) = &self.proxy else { return };
-        let old = self.ids.get(key).copied().unwrap_or(0);
-        let r: zbus::Result<u32> = block_on(p.call("Notify", &("Jejeg", old, "", title, body, Vec::<&str>::new(), HashMap::<&str, Variant>::new(), -1i32)));
-        match r { Ok(id) => { self.ids.insert(key, id); } Err(e) => eprintln!("notification failed: {e}") }
+        let old = self.ids.get(key).map_or(0, |i| i.0);
+        let hints: HashMap<&str, Variant> = if urgent { [("urgency", Variant::from(2u8))].into() } else { HashMap::new() };
+        let r: zbus::Result<u32> = block_on(p.call("Notify", &("Jejeg", old, "", title, body, Vec::<&str>::new(), hints, -1i32)));
+        match r { Ok(id) => { self.ids.insert(key, (id, Instant::now())); } Err(e) => eprintln!("notification failed: {e}") }
     }
     fn close(&mut self, key: &'static str) {
-        if let (Some(p), Some(id)) = (&self.proxy, self.ids.remove(key)) { let _: zbus::Result<()> = block_on(p.call("CloseNotification", &(id,))); }
+        if let (Some(p), Some((id, _))) = (&self.proxy, self.ids.remove(key)) { let _: zbus::Result<()> = block_on(p.call("CloseNotification", &(id,))); }
     }
+    fn close_after(&mut self, key: &'static str, secs: u64) { if self.ids.get(key).is_some_and(|i| i.1.elapsed().as_secs() >= secs) { self.close(key); } }
 }
 
 async fn watch_lock(tx: Sender<Cmd>) -> zbus::Result<()> {
@@ -80,17 +84,17 @@ async fn watch_lock(tx: Sender<Cmd>) -> zbus::Result<()> {
     Ok(())
 }
 
-struct Out { tray: Handle<Icon>, min: bool, shown: (String, String, bool, bool), viewers: Vec<UnixStream>, pushed: Instant }
+struct Out { tray: Handle<Icon>, min: bool, t: &'static Text, shown: (String, String, bool, bool, &'static str), viewers: Vec<UnixStream>, pushed: Instant }
 
 impl Out {
     fn show(&mut self, s: &Status, paused: bool) {
-        let label = if s.kind == Kind::Other && s.label == text::NO_PICTURE { format!("{}: {}", s.label, s.why) } else { s.label.clone() };
-        let now = (label, s.day.summary(), paused, self.min);
+        let label = if s.kind == Kind::Other && s.label == self.t.no_picture { format!("{}: {}", s.label, s.why) } else { s.label.clone() };
+        let now = (label, s.day.summary(self.t), paused, self.min, self.t.quit);
         let changed = now != self.shown;
         if changed {
             self.shown = now.clone();
-            let kind = s.kind;
-            self.tray.update(|t| { t.kind = kind; t.state = now.0; t.today = now.1; t.paused = now.2; t.min = now.3; });
+            let (kind, text) = (s.kind, self.t);
+            self.tray.update(|t| { t.t = text; t.kind = kind; t.state = now.0; t.today = now.1; t.paused = now.2; t.min = now.3; });
         }
         if changed || self.pushed.elapsed().as_millis() >= 190 { self.push(s); }
     }
@@ -107,34 +111,35 @@ fn plain(kind: Kind, label: &str, why: &str, day: &Day) -> Status {
 }
 
 fn describe(w: &Watcher, look: &Look, held: f32, remind: &Reminders, cfg: &Config, day: &Day) -> Status {
-    let (t, f) = (&w.session.tracker, look.f.as_ref());
+    let (tr, x, f) = (&w.session.tracker, cfg.text(), look.f.as_ref());
     let side = f.is_some_and(|f| f.facing < 0.5);
-    let lasted = |why: &str| format!("{why} for {}:{:02}", held as u32 / 60, held as u32 % 60);
-    let (kind, label, why) = match t.state {
-        State::Upright => (Kind::Upright, text::UPRIGHT, if side { text::SIDE } else { text::AT_ZERO }.to_string()),
-        State::Slouch => (Kind::Slouch, text::SLOUCHING, lasted(slouch_reason(f, &w.session.base))),
-        State::Lean => (Kind::Tilt, text::TILTED, lasted(if t.smooth.is_some_and(|s| s.lean > 0.0) { text::TILT_RIGHT } else { text::TILT_LEFT })),
-        State::Away => (Kind::Away, text::AWAY, text::NO_FACE.to_string()),
+    let lasted = |why: &str| format!("{why} {} {}:{:02}", x.lasting, held as u32 / 60, held as u32 % 60);
+    let (kind, label, why) = match tr.state {
+        State::Upright => (Kind::Upright, x.upright, if side { x.side } else { x.at_zero }.to_string()),
+        State::Slouch => (Kind::Slouch, x.slouching, lasted(slouch_reason(f, &w.session.base, x))),
+        State::Lean => (Kind::Tilt, x.tilted, lasted(if tr.smooth.is_some_and(|s| s.lean > 0.0) { x.tilt_right } else { x.tilt_left })),
+        State::Away => (Kind::Away, x.away, x.no_face.to_string()),
     };
-    let blinks = match &w.session.blinks { None => text::OFF.into(), Some(_) if side || f.is_none() => "—".into(), Some(b) => b.rate().map_or(text::MEASURING.into(), |r| format!("{r:.0} per min")) };
-    Status { kind, label: label.into(), why, dev: t.smooth.map(|s| (s.slump, s.lean)), side, blinks, rest: cfg.twenty.then(|| remind.until_break()), day: day.clone() }
+    let blinks = match &w.session.blinks { None => x.blinks_off.into(), Some(_) if side || f.is_none() => "—".into(), Some(b) => b.rate().map_or(x.measuring.into(), |r| format!("{r:.0} {}", x.per_min)) };
+    Status { kind, label: label.into(), why, dev: tr.smooth.map(|s| (s.slump, s.lean)), side, blinks, rest: cfg.twenty.then(|| remind.until_break()), day: day.clone() }
 }
 
 pub fn run() {
     let (mut cfg, bad) = Config::load();
+    let mut t = cfg.text();
     let bus = block_on(Connection::session()).unwrap_or_else(|e| die(format!("no desktop session: {e}")));
     let owner = block_on(async { Ok::<_, zbus::Error>(DBusProxy::new(&bus).await?.request_name("com.zidanbox.Jejeg".try_into()?, RequestNameFlags::DO_NOT_QUEUE).await?) });
     if !matches!(owner, Ok(RequestNameReply::PrimaryOwner)) { die("already running, look for the dot in the top bar"); }
     let proxy = Proxy::new(&bus, "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications");
     let proxy = block_on(proxy).ok();
     let mut notes = Notifier { proxy, ids: HashMap::new() };
-    if !bad.is_empty() { notes.show("config", text::N_SETTINGS, &bad.join("\n")); }
+    if !bad.is_empty() { notes.show("config", t.n_settings, &bad.join("\n")); }
 
     let (tx, rx) = channel();
     let mut stats = Stats::new();
-    let tray = Icon { kind: Kind::Other, min: cfg.minimalist, state: text::STARTING.into(), today: stats.day.summary(), paused: false, tx: tx.clone() }
+    let tray = Icon { kind: Kind::Other, min: cfg.minimalist, state: t.starting.into(), today: stats.day.summary(t), paused: false, t, tx: tx.clone() }
         .assume_sni_available(true).spawn().unwrap_or_else(|e| die(format!("no tray: {e}")));
-    let mut out = Out { tray, min: cfg.minimalist, shown: Default::default(), viewers: Vec::new(), pushed: Instant::now() };
+    let mut out = Out { tray, t, min: cfg.minimalist, shown: Default::default(), viewers: Vec::new(), pushed: Instant::now() };
     if let Err(e) = link::serve(tx.clone()) { die(format!("can't open the connection for the terminal screen: {e}")); }
     thread::spawn(move || if let Err(e) = block_on(watch_lock(tx)) { eprintln!("can't tell when the screen is locked: {e}"); });
 
@@ -143,13 +148,13 @@ pub fn run() {
     let (mut remind, mut saved, mut blinks) = (Reminders::new(), Instant::now(), (0, 0.0));
     let started = Instant::now();
     let mut held = (State::Away, 0.0);
-    let mut now = plain(Kind::Other, text::STARTING, "", &stats.day);
+    let mut now = plain(Kind::Other, t.starting, "", &stats.day);
     loop {
         let idle = paused || locked;
         if idle {
-            if watcher.take().is_some() { stats.save(); notes.close("posture"); }
+            if watcher.take().is_some() { stats.save(); for k in ["posture", "blink", "twenty"] { notes.close(k); } }
             remind = Reminders::new();
-            now = plain(Kind::Paused, if paused { text::PAUSED } else { text::LOCKED }, text::WEBCAM_OFF, &stats.day);
+            now = plain(Kind::Paused, if paused { t.paused } else { t.locked }, t.webcam_off, &stats.day);
             out.show(&now, paused);
         }
         let fps = (!out.viewers.is_empty()).then_some(5.0);
@@ -163,7 +168,10 @@ pub fn run() {
                 let new = Config::load().0;
                 if (&new.camera, &new.blink) != (&cfg.camera, &cfg.blink) { watcher = None; retry = Duration::ZERO; }
                 if let Some(w) = &mut watcher { w.session.sensitivity = new.sensitivity; }
+                if new.indonesian != cfg.indonesian { retry = Duration::ZERO; }
                 cfg = new;
+                t = cfg.text();
+                out.t = t;
                 out.min = cfg.minimalist;
                 out.show(&now, paused);
                 continue;
@@ -172,20 +180,20 @@ pub fn run() {
                 watcher = None;
                 paused = false;
                 let watched = !out.viewers.is_empty();
-                if !watched { notes.show("calibrate", text::N_GET_READY.0, text::N_GET_READY.1); }
-                let done = config::pick_webcam(None, &cfg.camera).and_then(|c| {
-                    let b = calibrate(&c.path, |left, measuring, face| {
-                        let why = if measuring { text::HOLD_STILL } else { text::GET_READY };
-                        let why = format!("{why}, {:.0}{}", left.ceil(), if face { String::new() } else { format!(" ({})", text::NO_FACE.to_lowercase()) });
-                        out.show(&plain(Kind::Other, text::CALIBRATING, &why, &stats.day), false);
+                if !watched { notes.show("calibrate", t.n_get_ready.0, t.n_get_ready.1); }
+                let done = config::pick_webcam(None, &cfg.camera, t).and_then(|c| {
+                    let b = calibrate(&c.path, t, |left, measuring, face| {
+                        let why = if !face { t.no_face } else if measuring { t.hold_still } else { t.get_ready };
+                        let why = format!("{why}, {:.0}", left.ceil());
+                        out.show(&plain(Kind::Other, t.calibrating, &why, &stats.day), false);
                     })?;
                     config::save_calibration(&c, &b);
                     Ok(())
                 });
                 match done {
                     Ok(()) if watched => {}
-                    Ok(()) => notes.show("calibrate", text::N_CALIBRATED.0, text::N_CALIBRATED.1),
-                    Err(e) => notes.show("calibrate", text::N_CALIBRATION_FAILED, &e),
+                    Ok(()) => notes.show("calibrate", t.n_calibrated.0, t.n_calibrated.1),
+                    Err(e) => notes.show("calibrate", t.n_calibration_failed, &e),
                 }
                 retry = Duration::ZERO;
                 continue;
@@ -198,27 +206,27 @@ pub fn run() {
             Some(w) => w,
             None => {
                 retry = Duration::from_secs(10);
-                let opened = config::pick_webcam(None, &cfg.camera).and_then(|c| {
+                let opened = config::pick_webcam(None, &cfg.camera, t).and_then(|c| {
                     let Some(b) = config::load_calibration(&c) else { return Ok(None) };
                     Watcher::new(&c.path, b, cfg.sensitivity, cfg.blink.clone()).map(Some)
                 });
                 match opened {
                     Ok(Some(w)) => { blinks = (0, 0.0); held.1 = 0.0; watcher.insert(w) }
                     Ok(None) => {
-                        now = plain(Kind::Other, text::UNCALIBRATED, text::HOW_TO_CALIBRATE, &stats.day);
+                        now = plain(Kind::Other, t.uncalibrated, t.how_to_calibrate, &stats.day);
                         out.show(&now, paused);
                         if started.elapsed().as_secs() < 2 { retry = Duration::from_secs(2); }
-                        else if !asked && out.viewers.is_empty() { asked = true; notes.show("calibrate", text::N_UNCALIBRATED.0, text::N_UNCALIBRATED.1); }
+                        else if !asked && out.viewers.is_empty() { asked = true; notes.show("calibrate", t.n_uncalibrated.0, t.n_uncalibrated.1); }
                         continue;
                     }
-                    Err(e) => { now = plain(Kind::Other, text::NO_PICTURE, &e, &stats.day); out.show(&now, paused); continue; }
+                    Err(e) => { now = plain(Kind::Other, t.no_picture, &e, &stats.day); out.show(&now, paused); continue; }
                 }
             }
         };
         let look = match w.check() {
             Ok(Some(l)) => l,
             Ok(None) => continue,
-            Err(e) => { eprintln!("{e}"); now = plain(Kind::Other, text::NO_PICTURE, &e, &stats.day); out.show(&now, paused); watcher = None; continue; }
+            Err(e) => { eprintln!("{e}"); now = plain(Kind::Other, t.no_picture, &e, &stats.day); out.show(&now, paused); watcher = None; continue; }
         };
         let dt = look.dt.min(5.0);
         let state = w.session.tracker.state;
@@ -228,13 +236,14 @@ pub fn run() {
         blinks = (count, secs);
         for r in remind.step(dt, state, rate, &cfg) {
             match r {
-                Reminder::Slouch => notes.show("posture", text::N_SLOUCH.0, text::N_SLOUCH.1),
-                Reminder::Tilt => notes.show("posture", text::N_TILT.0, text::N_TILT.1),
-                Reminder::Blink => notes.show("blink", text::N_BLINK, &format!("About {:.0} blinks per minute lately.", rate.unwrap_or(0.0))),
-                Reminder::Twenty => notes.show("twenty", text::N_TWENTY.0, text::N_TWENTY.1),
+                Reminder::Slouch => notes.send("posture", t.n_slouch.0, t.n_slouch.1, cfg.dnd),
+                Reminder::Tilt => notes.send("posture", t.n_tilt.0, t.n_tilt.1, cfg.dnd),
+                Reminder::Blink => notes.send("blink", t.n_blink.0, &format!("{}{:.0}", t.n_blink.1, rate.unwrap_or(0.0)), cfg.dnd),
+                Reminder::Twenty => notes.send("twenty", t.n_twenty.0, t.n_twenty.1, cfg.dnd),
             }
         }
         if state == State::Upright { notes.close("posture"); }
+        if cfg.dnd { for k in ["blink", "twenty"] { notes.close_after(k, 25); } }
         if saved.elapsed().as_secs() >= 60 { stats.save(); saved = Instant::now(); }
         now = describe(w, &look, held.1, &remind, &cfg, &stats.day);
         out.show(&now, paused);

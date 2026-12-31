@@ -1,4 +1,4 @@
-use crate::{blink::{self, Blinks}, camera::Camera, config::Blink, posture::{features, Baseline, Features, Session}};
+use crate::{blink::{self, Blinks}, camera::Camera, config::Blink, posture::{features, Baseline, Features, Session}, text::Text};
 use std::{thread::sleep, time::{Duration, Instant}};
 
 pub struct Watcher { cam: Camera, pub session: Session, blink: Blink, start: Instant, last: Instant, due: f32 }
@@ -40,7 +40,7 @@ impl Watcher {
     }
 }
 
-pub fn calibrate(path: &str, mut show: impl FnMut(f32, bool, bool)) -> Result<Baseline, String> {
+pub fn calibrate(path: &str, text: &Text, mut show: impl FnMut(f32, bool, bool)) -> Result<Baseline, String> {
     let (mut cam, mut det) = (Camera::open(path)?, crate::face::Detector::new());
     let (start, mut samples) = (Instant::now(), Vec::new());
     loop {
@@ -51,5 +51,5 @@ pub fn calibrate(path: &str, mut show: impl FnMut(f32, bool, bool)) -> Result<Ba
         show(if t < 3.0 { 3.0 - t } else { 8.0 - t }, t >= 3.0, f.is_some());
         sleep(Duration::from_millis(80));
     }
-    Baseline::from(&samples).ok_or("couldn't see your face well enough; check the light and the camera, then try again".into())
+    Baseline::from(&samples).ok_or(text.face_unclear.into())
 }

@@ -77,7 +77,7 @@ fn main() {
                 None if link::connect().is_some() => println!("Already running. `jejeg` opens the screen."),
                 None => { link::start(); println!("Jejeg is watching: look for the dot in the top bar. `jejeg` opens the screen, `jejeg stop` ends it."); }
             },
-            "stop" => return println!("{}", if link::stop() { text::STOPPED } else { "Jejeg isn't running." }),
+            "stop" => return println!("{}", if link::stop() { Config::load().0.text().stopped } else { "Jejeg isn't running." }),
             "stats" => return stats::print(),
             "autostart" => return config::autostart(args.next()),
             "cameras" => return cameras(args.next()),
@@ -101,12 +101,12 @@ fn main() {
 
     if link::connect().is_some() { die("Jejeg is using the webcam in the background; `jejeg stop` first, or just run `jejeg`"); }
     let cfg = Config::load().0;
-    let webcam = config::pick_webcam(device.as_deref(), &cfg.camera).unwrap_or_else(|e| die(e));
+    let webcam = config::pick_webcam(device.as_deref(), &cfg.camera, &text::EN).unwrap_or_else(|e| die(e));
     let base = match config::load_calibration(&webcam) {
         Some(b) if cmd != "calibrate" => b,
         _ => {
             println!("Sit up straight and look at the screen.");
-            let b = watcher::calibrate(&webcam.path, |left, measuring, face| {
+            let b = watcher::calibrate(&webcam.path, &text::EN, |left, measuring, face| {
                 print!("\r\x1b[K{} {:.0}{}", if measuring { "hold still" } else { "starting in" }, left.ceil(), if face { "" } else { "   (no face visible)" });
                 let _ = std::io::stdout().flush();
             });
@@ -134,7 +134,7 @@ fn cameras(choose: Option<String>) {
         return println!("Using {}.", c.name);
     }
     if all.is_empty() { println!("no webcam found"); }
-    let used = config::pick_webcam(None, &Config::load().0.camera).map(|w| w.path);
+    let used = config::pick_webcam(None, &Config::load().0.camera, &text::EN).map(|w| w.path);
     for (i, w) in all.iter().enumerate() {
         println!("{} {}  {}  ({}, {})", if used.as_ref() == Ok(&w.path) { "*" } else { " " }, i + 1, w.name, w.path, if config::load_calibration(w).is_some() { "calibrated" } else { "not calibrated" });
     }
